@@ -116,3 +116,39 @@ def test_counts_with_words_between_them_are_fine() -> None:
         "Medical-Dental Clinic has 3 generated Equip-A1155"
         " and 28 Lighting and Appliance Panelboard."
     )
+
+
+def test_only_surviving_host_segments_can_satisfy_required_facts() -> None:
+    import papers
+    from spatial_service.retrieval import Passage
+
+    passage = Passage("p1", 1, papers.passages()[0])
+    with pytest.raises(CompositionRejected, match="no segment names f1"):
+        ground(said("{f1} is closed.", "p1"), FACTS, required=["f1"], passages=[passage])
+    with pytest.raises(CompositionRejected, match="one count with"):
+        ground(said("{f6}"), FACTS, together=[["f6", "f7"]])
+
+
+@pytest.mark.parametrize(
+    ("claim", "accepted"),
+    [
+        ('It says "90 cm wide".', True),
+        ("90 cm wide", True),
+        ('It says "9".', False),
+        ('It says "70 cm".', False),
+        ('It says "5 MHz".', False),
+        ("Width 90 cm", False),
+    ],
+)
+def test_a_number_must_come_from_a_complete_cited_span(claim: str, accepted: bool) -> None:
+    import papers
+    from spatial_service.retrieval import Passage
+
+    chunk = papers.passages()[0].model_copy(
+        update={"text": "The ramp is 90 cm wide. Radio 37.5 MHz."}
+    )
+    out, dropped = ground(said(claim, "p1"), [], passages=[Passage("p1", 1, chunk)])
+    assert bool(out) is accepted
+    assert bool(dropped) is not accepted
+    if accepted:
+        assert out[0].passages[0].quotes == ["90 cm wide"]

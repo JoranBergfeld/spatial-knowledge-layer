@@ -8,6 +8,7 @@ test tells it to. The stores are real: Postgres and the stand-in index.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,13 +24,13 @@ import prose
 from spatial_bench.cli import STOPPED, main
 from spatial_bench.evalmetrics import EvalMetrics
 from spatial_bench.evalrun import Wiring
+from spatial_bench.legacy import SummaryBaseline
 from spatial_bench.questions import QuestionSet
 from spatial_bench.run import Loaded
 from spatial_bench.stub import COMPOSER, PLANNER, scripted_llm
 from spatial_service.app import create_app
 from spatial_service.evaluation import EvalSnapshot
-from spatial_service.places import Venue
-from spatial_service.retrieval import Anchors, Embedded, Retrieval, Retriever
+from spatial_service.retrieval import Embedded, Retriever
 from spatial_service.store import PostgresStore
 
 # Per million tokens. Made up, and round on purpose.
@@ -64,16 +65,6 @@ class Says:
     def entailment(self, premise: str, hypothesis: str) -> float:
         self.pairs.append((premise, hypothesis))
         return self.score
-
-
-class SameAgain:
-    """Retrieval with the ranker on, played by a ranker that changes nothing."""
-
-    def __init__(self, behind: Retriever) -> None:
-        self.behind = behind
-
-    def retrieve(self, venue: Venue, anchors: Anchors, query: str) -> Retrieval:
-        return self.behind.retrieve(venue, anchors, query)
 
 
 @dataclass
@@ -123,7 +114,7 @@ def start(
         hand_written: Sequence[dict[str, Any]] | None = None,
         checks: dict[str, Any] | None = None,
         metrics: EvalMetrics | None = None,
-        compare_ranker: bool = False,
+        compare_summaries: bool = False,
         embedder: Any = None,
     ) -> Run:
         asked = bench_gold.model_dump(mode="json")
@@ -160,7 +151,7 @@ def start(
             llm=scripted_llm(bench_gold.questions, calls, usage=usage),
             nli=nli or Says(),
             documents=retriever,
-            reranked=SameAgain(retriever) if compare_ranker else None,
+            reranked=SummaryBaseline(bench_loaded.index) if compare_summaries else None,
             metrics=metrics or EvalMetrics(),
         )
 
@@ -424,7 +415,7 @@ def test_a_segment_the_nli_model_does_not_back_fails_composition_and_nothing_els
 
     # Scored against the passage it cites: the passage is the premise.
     premise, hypothesis = nli.pairs[0]
-    assert hypothesis == "The cited passage covers this."
+    assert hypothesis.strip('"') in premise
     assert "maintenance" in premise or len(premise) > len(hypothesis)
     assert template["stages"]["composition"]["entailment"]["value"] == 0.0
     assert template["stages"]["tools"]["value"] == 1.0
@@ -612,14 +603,15 @@ def test_each_scored_segment_is_written_beside_the_report_with_its_passage_and_s
     assert len({line["question"] for line in lines}) == 13
     first = lines[0]
     assert set(first) == {"question", "persona", "segment", "text", "passages", "score", "kept"}
-    assert first["text"] == "The cited passage covers this."
     [passage] = first["passages"]
+    assert first["text"].strip('"') in passage["text"]
     assert set(passage) == {"chunk_id", "document_id", "text", "score"}
     assert len(passage["text"]) > 40
     assert (passage["score"], first["score"], first["kept"]) == (0.9, 0.9, True)
     assert {line["question"] for line in lines} <= {q["id"] for q in report["questions"]}
     # The owner's to read. Passage text of every clearance class is in it.
-    assert path.stat().st_mode & 0o077 == 0
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o077 == 0
     assert f"Scored segments, private, in {path}" in finished.said
 
 
@@ -645,8 +637,11 @@ def test_the_run_reports_its_spend_as_evaluation_spend_by_deployment(finished: R
     assert spend["category"] == "evaluation"
     assert spend["currency"] == "USD"
     assert spend["rates_as_of"] == "2026-10-01"
-    # One planning call a turn. The scripted planner never needs a second.
-    assert planning["calls"] + entries.get((PLANNER, "recovery"), {"calls": 0})["calls"] >= 166
+    # Deterministic turns incur no planner spend. Reconcile the bill with
+    # actual JSON requests captured by the scripted model.
+    requests = [json.loads(item) for item in finished.calls if item.startswith("{")]
+    assert planning["calls"] == sum("venue" in req or "subject" in req for req in requests)
+    assert composition["calls"] == sum("entries" in req or "passages" in req for req in requests)
     assert planning["input_tokens"] == planning["calls"] * 1000
     assert planning["cost"] == pytest.approx(planning["calls"] * PLANNING_CALL)
     assert composition["cost"] == pytest.approx(composition["calls"] * COMPOSITION_CALL)
@@ -706,7 +701,7 @@ def test_the_adoption_rules_are_printed_and_say_when_there_was_nothing_to_compar
     finished: Run,
 ) -> None:
     assert "Adoption rules, worked out and not applied:" in finished.said
-    assert "semantic ranker: not compared in this run (--compare-ranker)" in finished.said
+    assert "summary fusion: not compared in this run (--compare-summaries)" in finished.said
     assert "model pair: no baseline run to compare with (--baseline)" in finished.said
     assert [rule["applied"] for rule in finished.report["adoption_rules"]] == [False, False]
 
@@ -714,13 +709,13 @@ def test_the_adoption_rules_are_printed_and_say_when_there_was_nothing_to_compar
 def test_the_ranker_rule_is_worked_out_from_a_second_retrieval_of_each_question(
     start: Start,
 ) -> None:
-    run = start(compare_ranker=True)
+    run = start(compare_summaries=True)
     (ranker, _) = run.report["adoption_rules"]
 
-    # The stand-in ranker returns what plain retrieval does, so there is no gain to adopt.
+    # Both rankings find all relevant documents on the fixture.
     assert ranker["difference"] == {"value": 0.0, "n": 11, "ci95": [0.0, 0.0]}
     assert ranker["met"] is False
-    assert "semantic ranker: no gain the interval can show: keep off" in run.said
+    assert "summary fusion: no gain the interval can show: keep off" in run.said
     assert run.snapshot["run"]["semantic_ranker"] is False
 
 

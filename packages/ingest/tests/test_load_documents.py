@@ -1,8 +1,4 @@
-"""ingest load and promote with a document corpus: the search index and its checks.
-
-Postgres is real. The search index is the stand-in directory, except where a test
-points load at a stand-in Azure AI Search service on localhost.
-"""
+"""Loading into the local and Postgres search indexes."""
 
 from __future__ import annotations
 
@@ -16,12 +12,9 @@ import pytest
 import prose
 from spatial_core.records import Chunk
 from spatial_core.search import LocalIndex
-from spatial_ingest import search
 from spatial_ingest.build import MANIFEST_FILE
 from spatial_ingest.cli import main
 from spatial_ingest.promote import promote
-from spatial_ingest.search import AzureSearchIndex, SearchError
-from stubs import AzureSearch, serve_azure_search
 from test_load import A, B, C, D, ingest, pointer, query, read_jsonl, rewrite, snapshots
 
 Bundle = Callable[[str], Path]
@@ -462,125 +455,3 @@ def test_the_reader_role_can_read_which_index_is_current(bundle: Bundle, databas
         "SELECT has_column_privilege('spatial_reader', 'control.current_snapshot', "
         "'search_index', 'SELECT')",
     ) == [(True,)]
-
-
-@pytest.fixture
-def azure(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """A stand-in Azure AI Search service, with the environment pointing load at it."""
-    with serve_azure_search() as state:
-        monkeypatch.setenv(search.ENDPOINT_ENV, state.url)
-        monkeypatch.setenv(search.API_KEY_ENV, "search-key")
-        yield state
-
-
-def test_load_writes_to_azure_ai_search_when_the_environment_names_one(
-    bundle: Bundle, database_url: str, azure: AzureSearch, search_dir: Path
-) -> None:
-    built = bundle(C)
-
-    assert ingest("load", built, database_url) == 0
-
-    assert not search_dir.exists()
-    assert list(azure.definitions) == [INDEX_C]
-    held = sorted(azure.documents[INDEX_C].values(), key=lambda document: document["id"])
-    passages = [document for document in held if document["role"] == "passage"]
-    assert [document["id"] for document in passages] == [record["id"] for record in chunks(built)]
-    room = next(document for document in held if document["id"] == "room:107#0")
-    assert room["clearance_class"] == "staff"
-    assert room["space_ids"] == ["osm:way/100", "osm:way/1001"]
-    assert len(room["vector"]) == prose.DIMENSIONS
-    # A key Azure takes: letters and digits only.
-    assert all(document["key"].isalnum() for document in held)
-
-
-def test_the_azure_index_is_hybrid_and_filters_on_anchors_paths_and_clearance(
-    azure: AzureSearch,
-) -> None:
-    AzureSearchIndex(endpoint=azure.url, api_key="search-key").create("spatial-x-20260915", 4)
-
-    fields = {field["name"]: field for field in azure.definitions["spatial-x-20260915"]["fields"]}
-    assert fields["key"]["key"] is True
-    # BM25 over the text and the title, a vector beside them.
-    assert fields["text"]["searchable"] is True and fields["title"]["searchable"] is True
-    assert fields["vector"]["type"] == "Collection(Edm.Single)"
-    assert fields["vector"]["dimensions"] == 4
-    profile = fields["vector"]["vectorSearchProfile"]
-    search_config = azure.definitions["spatial-x-20260915"]["vectorSearch"]
-    assert [p["name"] for p in search_config["profiles"]] == [profile]
-    for name in ("space_ids", "asset_type_ids", "asset_ids", "ancestor_ids"):
-        assert fields[name]["type"] == "Collection(Edm.String)"
-        assert fields[name]["filterable"] is True
-    assert fields["clearance_class"]["filterable"] is True
-    assert fields["url"]["searchable"] is False
-
-
-def test_the_azure_client_reads_back_what_it_wrote_and_drops_it(
-    bundle: Bundle, database_url: str, azure: AzureSearch
-) -> None:
-    built = bundle(C)
-    assert ingest("load", built, database_url) == 0
-    client = AzureSearchIndex(endpoint=azure.url, api_key="search-key")
-
-    assert client.exists(INDEX_C)
-    assert [chunk for chunk in client.chunks(INDEX_C) if chunk.role == "passage"] == [
-        Chunk.model_validate(record) for record in chunks(built)
-    ]
-
-    client.delete(INDEX_C)
-    client.delete(INDEX_C)
-    assert not client.exists(INDEX_C)
-    assert azure.definitions == {}
-
-
-def test_the_azure_client_waits_for_the_index_to_catch_up(
-    bundle: Bundle, database_url: str, azure: AzureSearch, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("time.sleep", lambda seconds: None)
-    azure.lagging = 3
-
-    assert ingest("load", bundle(C), database_url) == 0
-    counted = [path for _, path in azure.requests if path.endswith("$count")]
-    assert len(counted) == 2
-
-
-def test_an_index_that_never_catches_up_fails_the_upload(azure: AzureSearch) -> None:
-    client = AzureSearchIndex(endpoint=azure.url, api_key="search-key", settle_seconds=0)
-    client.create("spatial-x-20260915", prose.DIMENSIONS)
-    azure.lagging = 1
-    entry = search.IndexEntry(
-        chunk=Chunk(
-            id="d#0",
-            document_id="d",
-            ordinal=0,
-            kind="manual",  # type: ignore[arg-type]
-            title="A manual",
-            text="Text.",
-            language="en",
-            url="https://example.invalid/d",
-            original_text_sha256="0" * 64,
-            translated=False,
-            space_ids=(),
-            asset_type_ids=("type",),
-            asset_ids=(),
-            ancestor_ids=(),
-            clearance_class="visitor",  # type: ignore[arg-type]
-            link_status="online",  # type: ignore[arg-type]
-            link_checked_on="2026-09-15",
-        ),
-        vector=(0.1, 0.2, 0.3, 0.4),
-    )
-
-    with pytest.raises(SearchError, match="holds 0 chunks after upload, expected 1"):
-        client.upload("spatial-x-20260915", [entry])
-
-
-def test_a_search_service_that_refuses_fails_the_load_and_says_so(
-    bundle: Bundle, database_url: str, azure: AzureSearch, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv(search.API_KEY_ENV, "the-wrong-key")
-
-    assert ingest("load", bundle(C), database_url) == 1
-
-    assert snapshots(database_url) == {C: "failed"}
-    (failure,) = failures(database_url, C)
-    assert "answered 403" in failure

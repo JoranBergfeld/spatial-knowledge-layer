@@ -1,38 +1,6 @@
-"""Grounding: the composer's draft checked, and its placeholders filled from the facts.
+"""Fill structured sentences from host facts and check passage citations and source spans.
 
-Output carrying a digit is rejected, whatever it says: a number the model typed is
-a number nobody checked.
-
-A count of assets says what it counts, and the host says it, not the model. Where
-a segment does not name the type a count is of, the type's name goes in after the
-number, and the type's citation with it: "2 Expansion Tank". A count over several
-types, or any, gets "assets". So "{f1} has {f2}." reads as a whole sentence and
-the model never has to find a noun. A count placeholder straight before another
-placeholder is rejected, unless that one is the type it counts: that is how the
-first real run got "has 1 1" and "has 2 Medical-Dental Clinic". No plural for a
-type's name, since "Equip-A1155" has none. Reads a bit stiff. It is right, though.
-
-A document answer gets a second list beside the facts: the passages retrieved
-this turn, by reference too (p1, p2, ...), with their text. The two lists never
-mix. A passage is cited, never a placeholder, so nothing of it is filled in, and
-a number can still only come from a fact: the digit rule holds for a document
-segment as for any other, quoted or not. What a segment says of a passage is
-checked for provenance here, and a segment that fails is dropped on its own, with
-a note for the trace, where anything wrong with a fact still rejects the lot:
-
-    it cites a passage that was not retrieved this turn
-    it quotes a span ("...") that is not, word for word, in a passage it cites
-    it names a fact and cites a passage too. A segment rests on facts or on
-        passages, never both: a passage cannot back a count or "X is within Y",
-        and the entailment check rightly drops it when asked to
-    it says what the documents do not say ("the documents say nothing about X").
-        Nothing can entail an absence. With no passage that answers, there is
-        no document answer, and the turn abstains (turn.py)
-    it writes a digit. A digit anywhere else still rejects the lot
-
-Whether the passage backs what the segment says is not checked here. That is
-entailment, the backend's half, which is why each segment carries the full text
-of the passages it cites.
+The website performs the separate entailment check for document paraphrases.
 """
 
 from __future__ import annotations
@@ -42,6 +10,7 @@ from collections.abc import Iterable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from spatial_core.records import DocumentKind
 from spatial_service.facts import ANY_ASSETS, Citation, Fact, FactKind
 from spatial_service.retrieval import DroppedSegment, Passage, link
 
@@ -76,6 +45,47 @@ class Draft(_Model):
     """What the composing model returns."""
 
     segments: list[DraftSegment]
+
+
+class FieldSelection(_Model):
+    fields: list[str] = Field(max_length=8)
+
+
+def guide_fields(passages: Iterable[Passage]) -> dict[str, tuple[str, str]]:
+    """Only use selection for directories with a heading and labelled lines."""
+    fields = {}
+    for passage in passages:
+        if passage.chunk.kind != DocumentKind.ACCESSIBILITY_PAGE:
+            return {}
+        lines = [line.strip() for line in passage.chunk.text.splitlines() if line.strip()]
+        if not lines or ":" in lines[0]:
+            return {}
+        heading = lines[0]
+        for n, line in enumerate(lines[1:], 1):
+            if (
+                ":" not in line
+                or len(heading) + len(line) > 490
+                or re.search('[“”"]', heading + line)
+            ):
+                return {}
+            fields[f"{passage.ref}.{n}"] = (heading, line)
+    return fields
+
+
+def selected_draft(text: str, fields: dict[str, tuple[str, str]]) -> Draft:
+    """Copy the subject and complete field. Both spans still go through provenance."""
+    selection = FieldSelection.model_validate_json(text)
+    # Some writers return the full path in entries. Accept it only when
+    # both the heading and the field ID identify the very same source.
+    paths = {f"{title}.{key}": key for key, (title, _) in fields.items()}
+    keys = [paths.get(value, value) for value in selection.fields]
+    segments = []
+    for key in dict.fromkeys(keys):
+        if key not in fields:
+            raise ValueError("unavailable source field")
+        heading, line = fields[key]
+        segments.append(DraftSegment(text=f"“{heading}” — “{line}”", cites=[key.split(".")[0]]))
+    return Draft(segments=segments)
 
 
 class CompositionRejected(Exception):
@@ -117,6 +127,22 @@ def _squash(text: str) -> str:
     return " ".join(text.split())
 
 
+def _source_span(span: str, source: str) -> bool:
+    """A copied value cannot be a fragment of another value, such as 9 inside 90."""
+    if not span:
+        return False
+    if not any(ch.isdigit() for ch in span):
+        return span in source
+    # Keep decimals, signs and fractions intact even for very short quotations.
+    return (
+        re.search(
+            r"(?<!\w)(?<![+−-])(?<!\d[.,/])" + re.escape(span) + r"(?!\w|[.,/]\d)",
+            source,
+        )
+        is not None
+    )
+
+
 def _ungrounded(
     segment: DraftSegment, by_passage: dict[str, Passage]
 ) -> tuple[list[str], dict[str, list[str]]]:
@@ -130,7 +156,9 @@ def _ungrounded(
     quotes: dict[str, list[str]] = {ref: [] for ref in known}
     for match in _QUOTED.finditer(segment.text):
         span = _squash(match[1] or match[2])
-        home = next((ref for ref in known if span in _squash(by_passage[ref].chunk.text)), None)
+        home = next(
+            (ref for ref in known if _source_span(span, _squash(by_passage[ref].chunk.text))), None
+        )
         if home is None:
             reasons.append("quotes text that is not in a passage it cites")
         else:
@@ -189,12 +217,13 @@ def _filled(text: str, by_ref: dict[str, Fact]) -> tuple[str, list[str]]:
 
 
 def ground(
-    text: str,
+    text: str | Draft,
     facts: list[Fact],
     required: Iterable[str] = (),
     together: Iterable[list[str]] = (),
     passages: Iterable[Passage] = (),
-    banned: Iterable[str] = (),
+    *,
+    trusted: int = 0,
 ) -> tuple[list[Segment], list[DroppedSegment]]:
     """Segments from a model's raw output, and the ones provenance dropped.
 
@@ -203,7 +232,7 @@ def ground(
     """
     by_passage = {passage.ref: passage for passage in passages}
     try:
-        draft = Draft.model_validate_json(text)
+        draft = text if isinstance(text, Draft) else Draft.model_validate_json(text)
     except ValidationError as error:
         raise CompositionRejected(
             [f"{'.'.join(map(str, e['loc'])) or 'draft'}: {e['msg']}" for e in error.errors()]
@@ -217,20 +246,36 @@ def ground(
     dropped: dict[int, list[str]] = {}
     quoted: dict[int, dict[str, list[str]]] = {}
     for number, segment in enumerate(draft.segments, start=1):
-        if by_passage:
+        if by_passage and number > trusted:
             failures, quoted[number] = _ungrounded(segment, by_passage)
             failures += _off_the_passages(segment, by_ref)
+            if any(not _PASSAGE_REF.fullmatch(r) and r not in by_ref for r in segment.cites):
+                failures.append("unknown citation")
+            if not quoted[number] and not failures:
+                failures.append("a document claim needs a passage citation")
             if failures:
                 dropped[number] = failures
+                continue
+            # Numbers must be in verified quotations or an exact source excerpt.
+            remainder = _QUOTED.sub("", segment.text)
+            if any(ch.isdigit() for ch in remainder):
+                span = _squash(segment.text)
+                home = next(
+                    (
+                        ref
+                        for ref in quoted[number]
+                        if _source_span(span, _squash(by_passage[ref].chunk.text))
+                    ),
+                    None,
+                )
+                if home:
+                    quoted[number][home].append(span)
+                else:
+                    failures.append("numeric claim is not a cited source span")
+            if failures:
+                dropped[number] = failures
+            continue
         reasons += [f"segment {number} {why}" for why in _jammed(segment.text, by_ref)]
-        # Placeholders carry digits of their own ({f1}); everything around them may not.
-        # A passage segment with one goes alone: it is the model copying the passage's
-        # numbers ("pH 700"), and the facts it would take down with it are fine.
-        if any(character.isdigit() for character in _PLACEHOLDER.sub("", segment.text)):
-            if by_passage and any(_PASSAGE_REF.fullmatch(ref) for ref in segment.cites):
-                dropped.setdefault(number, []).append("writes a digit")
-            else:
-                reasons.append(f"segment {number} contains a digit")
         used = set(_PLACEHOLDER.findall(segment.text))
         named |= used
         for ref in sorted((used | set(segment.cites)) - by_ref.keys()):
@@ -239,9 +284,6 @@ def ground(
                 reasons.append(f"segment {number} names {ref}, which is not a fact")
         if not segment.cites and not used:
             reasons.append(f"segment {number} cites nothing")
-        for word in banned:
-            if re.search(rf"\b{re.escape(word)}\b", segment.text, re.IGNORECASE):
-                reasons.append(f"segment {number} says {word!r}")
         if "{" in _PLACEHOLDER.sub("", segment.text) or "}" in _PLACEHOLDER.sub("", segment.text):
             reasons.append(f"segment {number} has a malformed placeholder")
     for ref in required:
@@ -261,16 +303,25 @@ def ground(
     for number, segment in enumerate(draft.segments, start=1):
         if number in dropped:
             continue
+        if number in quoted:
+            segments.append(
+                Segment(
+                    text=segment.text,
+                    citations=[],
+                    passages=[
+                        _passage_citation(by_passage[ref], quotes)
+                        for ref, quotes in quoted[number].items()
+                    ],
+                )
+            )
+            continue
         text, nouns = _filled(segment.text, by_ref)
         refs = dict.fromkeys([*_PLACEHOLDER.findall(segment.text), *segment.cites, *nouns])
         segments.append(
             Segment(
                 text=text,
                 citations=[by_ref[ref].citation for ref in refs if ref in by_ref],
-                passages=[
-                    _passage_citation(by_passage[ref], quotes)
-                    for ref, quotes in quoted.get(number, {}).items()
-                ],
+                passages=[],
             )
         )
     notes = [DroppedSegment(segment=number, reasons=why) for number, why in dropped.items()]

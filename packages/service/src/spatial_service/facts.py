@@ -1,4 +1,4 @@
-"""Facts: what an answer rests on, each behind a placeholder the composer writes.
+"""Facts: what an answer rests on, each behind a placeholder the renderer uses.
 
 A route's modelled duration and its distance are facts too. They fill in as
 "41 seconds (modelled)" and "39 metres", so the word modelled is the host's as well.
@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict
 
 from spatial_core.records import Asset, AssetType, RecordProvenance, Space
 from spatial_service.assets import Tally
-from spatial_service.places import Venue, tier
+from spatial_service.places import Venue
 from spatial_service.retrieval import Passage
 
 # What a count of assets of several types, or of any, is a count of.
@@ -111,8 +111,6 @@ class Fact:
     # What its placeholder becomes.
     text: str
     citation: Citation
-    # What the composer is told about it, besides its ref and kind.
-    told: dict[str, str] = field(default_factory=dict)
     space: Space | None = None
     # A count of assets: the ref of the type fact it counts, or ANY_ASSETS. What
     # follows its number where the segment does not name that type itself.
@@ -147,7 +145,6 @@ class Facts:
                     basis=space.label.basis,
                     record_provenance=space.record_provenance.value,
                 ),
-                told={"tier": tier(space)},
                 space=space,
             )
         return self._seen[key]
@@ -160,16 +157,14 @@ class Facts:
 
     def asset(self, asset: Asset) -> str:
         citation = asset_citation(asset)
-        position = POSITION_RECORDED if asset.position else POSITION_NOT_RECORDED
-        return self._add(FactKind.ASSET, citation.label, citation, told={"position": position})
+        return self._add(FactKind.ASSET, citation.label, citation)
 
-    def number(self, count: int, *, about: str, space_id: str | None = None) -> str:
+    def number(self, count: int, *, space_id: str | None = None) -> str:
         """A plain number that counts something other than assets of one provenance."""
         return self._add(
             FactKind.COUNT,
             str(count),
             Citation(kind=FactKind.COUNT, space_id=space_id, label=str(count), count=count),
-            told={"about": about},
         )
 
     def counts(
@@ -195,7 +190,6 @@ class Facts:
             parts.append((0, None, "0"))
         refs = []
         for count, record, text in parts:
-            told = {} if record is None else {"assets": _FLAG[record]}
             refs.append(
                 self._add(
                     FactKind.COUNT,
@@ -208,7 +202,6 @@ class Facts:
                         record_provenance=record.value if record else None,
                         count=count,
                     ),
-                    told=told,
                     noun=noun,
                 )
             )
@@ -226,12 +219,11 @@ class Facts:
             FactKind.COUNT,
             text,
             Citation(kind=FactKind.COUNT, type_id=type_id, label=text, count=count),
-            told={"about": "planned jobs, and says so"},
         )
 
-    def condition(self, text: str, citation: Citation, **told: str) -> str:
+    def condition(self, text: str, citation: Citation) -> str:
         """What a filter tested, worded by the host so the model cannot reword it."""
-        return self._add(FactKind.CONDITION, text, citation, told=told)
+        return self._add(FactKind.CONDITION, text, citation)
 
     def duration(self, seconds: int, *, space_id: str) -> str:
         """A route's modelled duration. Says it is modelled, so nobody has to remember to."""
@@ -250,12 +242,6 @@ class Facts:
             Citation(kind=FactKind.DISTANCE, space_id=space_id, label=text, metres=metres),
         )
 
-    def told(self) -> list[dict[str, str]]:
-        return [{"ref": f.ref, "kind": f.kind.value, **f.told} for f in self.items]
-
-
-_FLAG = {RecordProvenance.SEED: GENERATED, RecordProvenance.SOURCED: SOURCED}
-
 
 @dataclass(frozen=True)
 class Row:
@@ -273,7 +259,7 @@ class Row:
 @dataclass(frozen=True)
 class Answer:
     facts: list[Fact]
-    # Everything the composing model is told. References and kinds, never values.
+    # Template arguments and, for document questions, the input to the composer.
     payload: dict[str, Any]
     # Facts the answer has to name.
     required: list[str]
@@ -282,5 +268,3 @@ class Answer:
     rows: list[Row] = field(default_factory=list)
     # The passages retrieved this turn. The only ones a segment may cite.
     passages: tuple[Passage, ...] = ()
-    # Words the answer may not use, whole and whatever their case.
-    banned: tuple[str, ...] = ()

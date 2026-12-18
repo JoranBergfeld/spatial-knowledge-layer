@@ -117,7 +117,7 @@ def test_an_ordinal_past_the_last_candidate_offers_them_again() -> None:
     assert second["kind"] == "clarification"
     assert second["candidates"] == first["candidates"]
     assert second["state"]["pending"] == first["state"]["pending"]
-    assert [c["purpose"] for c in second["llm_calls"]] == ["planning"]
+    assert second["llm_calls"] == []
     [reference] = second["trace"]["references"]
     assert (reference["outcome"], reference["ids"], reference["ordinal"]) == ("none", [], 5)
 
@@ -208,6 +208,7 @@ def test_like_it_is_the_type_of_that_asset() -> None:
         "Informatik holds 5 generated Light Fixture B1.",
         "Audimax: 3 generated Light Fixture B1.",
         "50.34 room 107: 2 generated Light Fixture B1.",
+        "Position not recorded: 1.",
     ]
     assert second["trace"]["references"] == [
         {
@@ -547,4 +548,4 @@ def test_an_asset_named_in_words_is_a_malformed_argument_for_everyone(persona: s
 
     assert (turn["kind"], turn["cause"]) == ("abstention", "plan-rejected")
     assert turn["trace"]["plans"][0]["trigger"]["kind"] == "malformed-arguments"
-    assert [c["purpose"] for c in turn["llm_calls"]] == ["planning", "recovery"]
+    assert [c["purpose"] for c in turn["llm_calls"]] == ["planning"]

@@ -37,6 +37,21 @@ def test_a_v1_server_needs_its_key() -> None:
         Settings.from_env({**BASE, "SPATIAL_LLM_BASE_URL": SPARK["SPATIAL_LLM_BASE_URL"]})
 
 
+def test_general_replanning_is_opt_in() -> None:
+    env = {**BASE, **SPARK}
+    assert Settings.from_env(env).targeted_recovery_only
+    for value in ("on", "true", "1", "yes", " ON "):
+        assert Settings.from_env(
+            {**env, "SPATIAL_TARGETED_RECOVERY_ONLY": value}
+        ).targeted_recovery_only
+    for value in ("off", "false", "0", "no", " OFF "):
+        assert not Settings.from_env(
+            {**env, "SPATIAL_TARGETED_RECOVERY_ONLY": value}
+        ).targeted_recovery_only
+    with pytest.raises(ConfigError, match="SPATIAL_TARGETED_RECOVERY_ONLY"):
+        Settings.from_env({**env, "SPATIAL_TARGETED_RECOVERY_ONLY": "typo"})
+
+
 def test_one_model_on_a_v1_server_may_plan_and_compose() -> None:
     settings = Settings.from_env({**BASE, **SPARK, **ONE_MODEL})
     assert settings.planning_deployment == settings.composition_deployment
@@ -44,3 +59,12 @@ def test_one_model_on_a_v1_server_may_plan_and_compose() -> None:
 
 def test_azure_is_used_when_no_v1_server_is_named() -> None:
     assert Settings.from_env({**BASE, **AZURE}).llm_base_url is None
+
+
+def test_the_cosine_override_is_optional() -> None:
+    env = {**BASE, **SPARK}
+    assert Settings.from_env(env).min_cosine is None
+    assert Settings.from_env({**env, "SPATIAL_MIN_COSINE": "0.25"}).min_cosine == 0.25
+    for bad in ("not-a-number", "nan", "-1.1", "1.1"):
+        with pytest.raises(ConfigError, match="SPATIAL_MIN_COSINE"):
+            Settings.from_env({**env, "SPATIAL_MIN_COSINE": bad})

@@ -151,6 +151,7 @@ def test_a_step_free_route_takes_the_lift_and_no_stairs() -> None:
     # 56.48 m is 42.2 s, and the lift is 40 s plus 4 s for the one level.
     assert (route["seconds"], route["metres"]) == (86, 56)
     assert route["step_free"] is True
+    assert "via Aufzug, 20.20 room 201 (by lift)" in texts(turn)[0]
     assert rf.STAIRS not in passed(route)
     lift = next(p for p in route["passages"] if p["space_id"] == rf.LIFT)
     assert (lift["mode"], lift["levels"]) == ("lift", 1.0)
@@ -253,9 +254,16 @@ def test_a_route_step_returns_the_alternatives_it_is_asked_for() -> None:
     assert other["destination"]["space_id"] == rf.WC_1
     assert (other["seconds"], other["metres"]) == (39, 36)
     assert texts(turn) == [
-        "From Foyer to WC: 13 seconds (modelled), 18 metres. "
-        "Or 20.20 WC level 1: 39 seconds (modelled)."
+        "From Foyer to WC: 13 seconds (modelled), 18 metres.",
+        "From Foyer to 20.20 WC level 1 via Treppenhaus (by stairs): "
+        "39 seconds (modelled), 36 metres.",
     ]
+
+
+def test_a_zero_distance_route_back_to_the_same_room_is_not_an_answer() -> None:
+    turn = ask("visitor", "From Foyer to Foyer", route_to("Foyer", origin="Foyer"))
+    assert not turn["routes"]
+    assert turn["kind"] == "abstention"
 
 
 def test_a_route_to_an_asset_goes_to_its_space() -> None:

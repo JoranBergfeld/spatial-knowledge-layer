@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -69,7 +70,8 @@ def test_quitting_keeps_what_was_said_and_the_next_go_carries_on(tmp_path: Path)
     assert len(asked) == 1
     assert "segment 2" in asked[0]
     assert label.load_labels(path) == {("r1", "q/1", 1): False, ("r1", "q/1", 2): True}
-    assert label.labels_file(path).stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert label.labels_file(path).stat().st_mode & 0o777 == 0o600
 
 
 def test_end_of_input_is_quitting(tmp_path: Path) -> None:

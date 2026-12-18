@@ -1,7 +1,7 @@
 """Tool correctness: a turn against its gold, by exact match on kind, ids and counts.
 
 This is the first of the three stages an answer is scored on. It reads the turn's
-trace, since that is where the ids are, and it never reads the composed text.
+trace for the ids. Location answers must also state the expected containment.
 Retrieval is held to less here: every document retrieved has to be one gold says
 the persona may get, which is exact, and whether the one asked for is among them
 is reported apart. Recall and MRR are an evaluation run's to work out.
@@ -100,6 +100,26 @@ def _fill(turn: dict[str, Any], expected: Expected) -> list[str]:
     return _same("fill rate", got, want)
 
 
+def _location(turn: dict[str, Any], expected: Expected) -> list[str]:
+    """Check the delivered relation independently of the resolver's trace."""
+    if expected.within is None or not expected.ids:
+        return []
+    segments = turn.get("segments", [])
+    if len(segments) != 1:
+        return ["location must give a single containment statement"]
+    segment = segments[0]
+    citations = segment["citations"]
+    ids = [row.get("space_id") for row in citations]
+    want = [*expected.ids, *reversed(expected.within)]
+    if ids != want:
+        return _same("location path", ids, want)
+    subject, *parents = [row["label"] for row in citations]
+    text = f"{subject} is in {', '.join(parents)}." if parents else f"{subject}."
+    if segment["text"] != text:
+        return ["answer does not state the cited location"]
+    return []
+
+
 def compare(asked: Asked) -> Verdict:
     """One turn against its gold."""
     expected, turn = asked.question.expected, asked.turn
@@ -127,6 +147,7 @@ def compare(asked: Asked) -> Verdict:
         if asked.question.shape == "place-location" and expected.ids is not None:
             step = _step(turn, "resolve_place")
             mismatches += _same("place", step["ids"] if step else None, expected.ids)
+            mismatches += _location(turn, expected)
         elif asked.question.shape != "place-document":
             mismatches += _assets(turn, expected)
             mismatches += _fill(turn, expected)

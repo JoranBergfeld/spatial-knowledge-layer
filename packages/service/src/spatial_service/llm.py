@@ -19,6 +19,8 @@ from typing import Any
 from agent_framework import Agent, SupportsChatGetResponse
 from pydantic import BaseModel, ConfigDict
 
+from spatial_service.intent import compile_intent
+
 log = logging.getLogger(__name__)
 
 
@@ -45,6 +47,7 @@ class LlmCall(BaseModel):
 class Deployment:
     name: str
     client: SupportsChatGetResponse[Any]
+    temperature: float | None = None
 
 
 class LlmUnavailable(Exception):
@@ -59,6 +62,8 @@ class Llm:
     planning: Deployment
     composition: Deployment
 
+    parse = staticmethod(compile_intent)
+
     async def call(
         self,
         purpose: Purpose,
@@ -71,8 +76,11 @@ class Llm:
         deployment = self.composition if purpose is Purpose.COMPOSITION else self.planning
         agent = Agent(deployment.client, instructions, name=f"spatial-{purpose}")
         message = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        options: dict[str, Any] = {"response_format": response_format}
+        if deployment.temperature is not None:
+            options["temperature"] = deployment.temperature
         try:
-            response = await agent.run(message, options={"response_format": response_format})
+            response = await agent.run(message, options=options)
         except Exception as error:
             log.warning("%s call to %s failed: %r", purpose, deployment.name, error)
             raise LlmUnavailable(purpose, deployment.name, error) from error

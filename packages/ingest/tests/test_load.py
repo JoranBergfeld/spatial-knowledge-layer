@@ -98,7 +98,7 @@ def rewrite(bundle: Path, part: str, records: list[dict[str, Any]]) -> None:
     """Replace a part and update the manifest to match, as a broken build would."""
     content = "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in records)
     (bundle / part).parent.mkdir(exist_ok=True)
-    (bundle / part).write_text(content)
+    (bundle / part).write_bytes(content.encode())
     manifest = json.loads((bundle / MANIFEST_FILE).read_text())
     manifest["parts"][part] = {
         "sha256": hashlib.sha256(content.encode()).hexdigest(),

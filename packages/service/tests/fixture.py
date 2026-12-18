@@ -82,6 +82,8 @@ from spatial_core.records import (
     VisibleSpace,
 )
 from spatial_service.llm import Deployment, Llm
+from spatial_service.plan import Plan
+from spatial_service.plan_check import parse_plan
 from spatial_service.store import MemoryStore
 
 SNAPSHOT = "2026-09-15"
@@ -447,8 +449,16 @@ PLANNER = "plan-deployment"
 COMPOSER = "compose-deployment"
 
 
+class PlanReplay(Llm):
+    """Replay archived executor inputs, including deliberately invalid plans."""
+
+    @staticmethod
+    def parse(text: str, *, question: str = "", fresh: bool = False, party: object = None) -> Plan:
+        return parse_plan(text)
+
+
 def llm(planner: Reply | None, composer: Reply | None, inputs: list[str]) -> Llm:
-    return Llm(
+    return PlanReplay(
         planning=Deployment(PLANNER, ScriptedClient(planner, inputs, (120, 40))),
         composition=Deployment(COMPOSER, ScriptedClient(composer, inputs, (80, 20))),
     )

@@ -222,6 +222,8 @@ def resolve_place(venue: Venue, text: str, within: Collection[str] | None = None
     if problems:
         raise ArgumentsRejected(problems)
     query = normalise(text)
+    if within and re.fullmatch(r"[-+]\d[\w.-]*", query):
+        query = "room " + query
     # A space with no label cannot be addressed, so it is never an answer or a candidate.
     pool = [s for s in venue.spaces.values() if s.label is not None and _inside(s, within)]
     if not pool:
@@ -232,6 +234,7 @@ def resolve_place(venue: Venue, text: str, within: Collection[str] | None = None
         (How.BUILDING_AND_ROOM, _by_building_and_room),
         (How.BARE_NUMBER, _by_bare_number),
         (How.NAME, _by_name),
+        (How.DESCRIPTION, _qualified_room),
     ):
         found = find(venue, pool, query)
         if found is None:
@@ -286,11 +289,56 @@ def _building_names(building: Space) -> set[str]:
 def _by_bare_number(venue: Venue, pool: list[Space], query: str) -> _Found:
     parsed = _BARE_NUMBER.fullmatch(query)
     if parsed is None:
-        return None
+        # Only an explicit room prefix can address a signed or lettered reference.
+        named = re.fullmatch(rf"{_ROOM_WORD} ([-+]?\w[\w.-]*)", query)
+        if named is None:
+            return None
+        return [s for s in pool if tier(s) == ROOM and first_ref(s) == named[1]], True
     number = normalise(parsed["number"])
+    if re.match(rf"{_BUILDING_WORD} ", query):
+        pool = [s for s in pool if tier(s) == BUILDING]
+    elif re.match(rf"{_ROOM_WORD} ", query):
+        pool = [s for s in pool if tier(s) == ROOM]
     rooms = [s for s in pool if tier(s) == ROOM and first_ref(s) == number]
     buildings = [s for s in pool if tier(s) == BUILDING and first_ref(s) == number]
     return rooms + buildings, bool(rooms)
+
+
+def hall_text(text: str) -> str:
+    """Normalise hall aliases while retaining the order of numbers and suffixes."""
+    return re.sub(
+        r"\b(?:lecture\s+(?:hall|theat(?:re|er))|theat(?:re|er)|hörsaal|hoersaal|hs)\b",
+        "hall",
+        re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text).casefold()),
+    )
+
+
+def hall_words(text: str) -> frozenset[str]:
+    return _words(hall_text(text))
+
+
+def _qualified_room(venue: Venue, pool: list[Space], query: str) -> _Found:
+    """Match both the reference and the stated room name or function."""
+    prefix, _, ref = query.rpartition(" ")
+    if not prefix or not re.fullmatch(r"-?\d[\w.-]*|[a-z]", ref):
+        return None
+    scope, _, function = prefix.removesuffix(" room").rpartition(" ")
+    expected = _FUNCTIONS.get(function)
+    matches = []
+    for space in pool:
+        if tier(space) != ROOM or first_ref(space) != ref:
+            continue
+        if space.name and normalise(space.name.value) == prefix:
+            matches.append(space)
+        elif expected and any(
+            v.value in expected
+            for k, v in space.attributes.items()
+            if k in (*_FUNCTION_KEYS, "highway")
+        ):
+            building = venue.building_of(space)
+            if not scope or (building and _words(scope) <= _words(label(building) or "")):
+                matches.append(space)
+    return matches, not scope and bool(expected) and len(matches) > 1
 
 
 def _by_name(venue: Venue, pool: list[Space], query: str) -> _Found:
@@ -300,7 +348,10 @@ def _by_name(venue: Venue, pool: list[Space], query: str) -> _Found:
     exact = [s for s in pool if s.name is not None and normalise(s.name.value) == query]
     if exact:
         return exact, False
-    return [s for s in pool if s.name is not None and wanted <= _words(s.name.value)], False
+    matches = [s for s in pool if s.name is not None and wanted <= _words(s.name.value)]
+    if not matches and "hall" in (alias := hall_words(query)):
+        matches = [s for s in pool if s.name and alias <= hall_words(s.name.value)]
+    return matches, False
 
 
 # --- a description, which names a set -----------------------------------------------------

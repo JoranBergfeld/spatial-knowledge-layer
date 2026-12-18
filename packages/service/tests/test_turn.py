@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import fixture
-from fixture import COMPOSER, PLANNER, located, where
+from fixture import PLANNER, located, where
 from spatial_core.records import PERSONAS, Persona
 from spatial_service.app import create_app
 from spatial_service.llm import Llm
@@ -36,8 +36,8 @@ NOTHING_HELD: dict[str, Any] = {
 }
 
 
-def client(llm: Llm, store: Store | None = None) -> TestClient:
-    return TestClient(create_app(store or fixture.store(), llm))
+def client(llm: Llm, store: Store | None = None, *, replan: bool = False) -> TestClient:
+    return TestClient(create_app(store or fixture.store(), llm, targeted_recovery_only=not replan))
 
 
 def ask(
@@ -50,6 +50,7 @@ def ask(
     inputs: list[str] | None = None,
     snapshot: str | None = None,
     status: int = 200,
+    replan: bool = False,
     store: Store | None = None,
 ) -> dict[str, Any]:
     llm = fixture.llm(
@@ -60,7 +61,7 @@ def ask(
     body: dict[str, Any] = {"persona": persona, "question": question, "state": state}
     if snapshot:
         body["snapshot"] = snapshot
-    response = client(llm, store).post("/turn", json=body)
+    response = client(llm, store, replan=replan).post("/turn", json=body)
     assert response.status_code == status, response.text
     result: dict[str, Any] = response.json()
     return result
@@ -136,13 +137,6 @@ def test_each_llm_call_reports_its_tokens_and_deployment() -> None:
             "input_tokens": 120,
             "output_tokens": 40,
             "total_tokens": 160,
-        },
-        {
-            "purpose": "composition",
-            "deployment": COMPOSER,
-            "input_tokens": 80,
-            "output_tokens": 20,
-            "total_tokens": 100,
         },
     ]
 
@@ -223,7 +217,7 @@ def test_the_next_turn_answers_the_clarification() -> None:
         seen.append(payload)
         return where(payload["pending"]["candidates"][0])
 
-    second = ask("visitor", "the one in 30.10", planner, state=first["state"])
+    second = ask("visitor", "the one on the ground floor", planner, state=first["state"])
 
     assert seen[0]["pending"] == {
         "mention": "107",
@@ -316,7 +310,7 @@ REJECTED_PLANS = [
 def test_a_plan_rejected_twice_runs_nothing_and_abstains(
     plan: str, trigger: str, reason: str
 ) -> None:
-    turn = ask("visitor", "Where is 50.34 room 107?", plan)
+    turn = ask("visitor", "Can you help me get my bearings in 50.34, room 107?", plan, replan=True)
 
     assert (turn["kind"], turn["cause"]) == ("abstention", "plan-rejected")
     assert turn["recovery"] == "unrepaired"
@@ -350,12 +344,14 @@ def test_a_rejected_plan_is_repaired_once_and_the_trace_shows_both() -> None:
         seen.append(payload)
         return repaired_by(first, where("50.34 room 107"))(payload)
 
-    turn = ask("visitor", "Where is 50.34 room 107?", planner)
+    turn = ask(
+        "visitor", "Can you help me get my bearings in 50.34, room 107?", planner, replan=True
+    )
 
     assert turn["kind"] == "answer"
     assert turn["state"]["place"] == ROOM_107_A
     assert turn["recovery"] == "repaired"
-    assert [c["purpose"] for c in turn["llm_calls"]] == ["planning", "recovery", "composition"]
+    assert [c["purpose"] for c in turn["llm_calls"]] == ["planning", "recovery"]
     # Recovery plans again, on the planning deployment.
     assert turn["llm_calls"][1]["deployment"] == PLANNER
 
@@ -375,7 +371,7 @@ def test_a_rejected_plan_is_repaired_once_and_the_trace_shows_both() -> None:
     ]
 
     # The recovery call is handed the plan it wrote and why it could not run.
-    assert seen[1]["question"] == "Where is 50.34 room 107?"
+    assert seen[1]["question"] == "Can you help me get my bearings in 50.34, room 107?"
     assert seen[1]["previous"] == {
         "plan": json.loads(first),
         "trigger": {"kind": "unbound-reference", "reasons": v1["trigger"]["reasons"]},
@@ -384,7 +380,10 @@ def test_a_rejected_plan_is_repaired_once_and_the_trace_shows_both() -> None:
 
 def test_a_plan_that_is_not_json_is_repaired_and_diffed_from_nothing() -> None:
     turn = ask(
-        "visitor", "Where is the Audimax?", repaired_by("the Audimax, I think", where("Audimax"))
+        "visitor",
+        "Where is the Audimax?",
+        repaired_by("the Audimax, I think", where("Audimax")),
+        replan=True,
     )
 
     assert (turn["kind"], turn["recovery"]) == ("answer", "repaired")
@@ -396,7 +395,9 @@ def test_a_plan_that_is_not_json_is_repaired_and_diffed_from_nothing() -> None:
 
 
 def test_a_tool_rejecting_its_arguments_buys_a_recovery() -> None:
-    turn = ask("visitor", "Where is the Audimax?", repaired_by(where("?!"), where("Audimax")))
+    turn = ask(
+        "visitor", "Where is the Audimax?", repaired_by(where("?!"), where("Audimax")), replan=True
+    )
 
     assert (turn["kind"], turn["recovery"]) == ("answer", "repaired")
     v1, v2 = turn["trace"]["plans"]
@@ -417,7 +418,9 @@ def test_a_tool_rejecting_its_arguments_buys_a_recovery() -> None:
 def test_a_second_plan_that_gives_up_is_not_a_repair() -> None:
     unsupported = json.dumps({"shape": "unsupported", "mentions": [], "steps": []})
 
-    turn = ask("visitor", "Where is the Audimax?", repaired_by("not a plan", unsupported))
+    turn = ask(
+        "visitor", "Where is the Audimax?", repaired_by("not a plan", unsupported), replan=True
+    )
 
     assert (turn["kind"], turn["cause"]) == ("abstention", "unsupported-question")
     assert turn["recovery"] == "unrepaired"
@@ -440,6 +443,7 @@ def test_a_step_added_at_the_front_is_one_change_not_every_step_after_it() -> No
         "visitor",
         "Where is room 107 in the Informatik building?",
         repaired_by(json.dumps(first), json.dumps(second)),
+        replan=True,
     )
 
     assert (turn["kind"], turn["recovery"]) == ("answer", "repaired")
@@ -460,7 +464,10 @@ def test_a_step_dropped_from_the_front_is_one_change_not_every_step_after_it() -
     second = {**first, "mentions": first["mentions"][1:], "steps": first["steps"][1:]}
 
     turn = ask(
-        "visitor", "Where is the Audimax?", repaired_by(json.dumps(first), json.dumps(second))
+        "visitor",
+        "Where is the Audimax?",
+        repaired_by(json.dumps(first), json.dumps(second)),
+        replan=True,
     )
 
     assert (turn["kind"], turn["recovery"]) == ("answer", "repaired")
@@ -480,6 +487,7 @@ def test_steps_whose_ids_changed_order_are_diffed_by_position() -> None:
         "visitor",
         "Where is room 107 in the Informatik building?",
         repaired_by(json.dumps(first), where("Informatik", "107")),
+        replan=True,
     )
 
     assert (turn["kind"], turn["recovery"]) == ("answer", "repaired")
@@ -498,8 +506,8 @@ def test_steps_whose_ids_changed_order_are_diffed_by_position() -> None:
 def test_whether_a_turn_recovers_never_depends_on_what_the_persona_sees(persona: str) -> None:
     # The Serverraum is beyond a visitor and staff, and not beyond maintenance. Were
     # arguments checked as each step came up, only maintenance would reach the bad one.
-    turn = ask(persona, "Where is it?", where("Serverraum", "..."))
-    missing = ask(persona, "Where is it?", where("Bibliothek", "..."))
+    turn = ask(persona, "Where is it?", where("Serverraum", "..."), replan=True)
+    missing = ask(persona, "Where is it?", where("Bibliothek", "..."), replan=True)
 
     for t in (turn, missing):
         assert (t["kind"], t["cause"], t["recovery"]) == (
@@ -510,7 +518,8 @@ def test_whether_a_turn_recovers_never_depends_on_what_the_persona_sees(persona:
         assert [c["purpose"] for c in t["llm_calls"]] == ["planning", "recovery"]
         assert [
             (s["id"], s["outcome"], s["ids"]) for v in t["trace"]["plans"] for s in v["steps"]
-        ] == [("s2", "rejected", []), ("s2", "rejected", [])]
+        ] == [("s2", "rejected", [])]
+        assert t["trace"]["plans"][1]["rejection"][0] == "unchanged plan"
 
 
 @pytest.mark.parametrize(
@@ -535,7 +544,7 @@ def test_outcomes_that_are_answers_never_buy_a_model_call(
         assert "previous" not in payload, "no recovery call"
         return plan
 
-    turn = ask(persona, "Where is it?", planner)
+    turn = ask(persona, "Where is it?", planner, replan=True)
 
     assert turn["kind"] == kind
     assert turn["recovery"] == "not-needed"
@@ -544,9 +553,9 @@ def test_outcomes_that_are_answers_never_buy_a_model_call(
 
 
 def test_a_second_trigger_asks_the_pending_clarification_again() -> None:
-    first = ask("visitor", "Where is 107?", where("107"))
+    first = ask("visitor", "Where is 107?", where("107"), replan=True)
 
-    turn = ask("visitor", "the blue one", "not a plan", state=first["state"])
+    turn = ask("visitor", "the blue one", "not a plan", state=first["state"], replan=True)
 
     assert turn["kind"] == "clarification"
     assert turn["recovery"] == "unrepaired"
@@ -563,7 +572,7 @@ def test_a_recovery_call_that_cannot_be_made_answers_nothing() -> None:
         return "not a plan"
 
     state = {"snapshot": fixture.SNAPSHOT, "persona": "visitor", "turns": 1, "place": AUDIMAX}
-    turn = ask("visitor", "Where is it?", planner, state=state, status=503)
+    turn = ask("visitor", "Where is it?", planner, state=state, status=503, replan=True)
 
     assert turn["kind"] == "unavailable"
     assert turn["recovery"] == "unrepaired"
@@ -602,62 +611,26 @@ def test_a_turn_makes_at_most_three_model_calls(first: str, second: str, compose
         reply: str = composer(payload)
         return reply
 
-    turn = ask("visitor", "Where is the Audimax?", planner, counted)
+    turn = ask("visitor", "Where is the Audimax?", planner, counted, replan=True)
 
     assert len(made) <= CALL_CAP
     assert [c["purpose"] for c in turn["llm_calls"]] == made
     assert made.count("recovery") <= 1
 
 
-# --- composition --------------------------------------------------------------------------
+def test_a_composer_cannot_negate_a_location_or_invent_a_closure() -> None:
+    def misleading(_payload: dict[str, Any]) -> str:
+        raise AssertionError("structured facts must never reach composition")
+
+    turn = ask("visitor", "Where is the Audimax?", where("Audimax"), misleading)
+    assert turn["kind"] == "answer"
+    assert turn["segments"][0]["text"].startswith("Audimax is in ")
+    assert turn["segments"][0]["citations"]
 
 
-@pytest.mark.parametrize(
-    "segment",
-    [
-        {"text": "{f1} is on floor 1 of {f3}.", "cites": ["f1", "f3"]},
-        {"text": "{f1} is in building ５０.", "cites": ["f1"]},
-    ],
-)
-def test_composed_output_with_a_digit_is_rejected_whole(segment: dict[str, Any]) -> None:
-    def composer(_payload: dict[str, Any]) -> str:
-        return json.dumps({"segments": [{"text": "{f1} is here.", "cites": ["f1"]}, segment]})
-
-    turn = ask("visitor", "Where is 50.34 room 107?", where("50.34 room 107"), composer)
-
-    assert (turn["kind"], turn["cause"]) == ("abstention", "composition-rejected")
-    assert turn["trace"]["composition_rejection"] == ["segment 2 contains a digit"]
-    # No partial answer: nothing of the first, clean segment survives.
-    assert [s["text"] for s in turn["segments"]] == [
-        "I found the place but couldn't word the answer."
-    ]
-    assert turn["state"]["place"] is None
-
-
-def test_composition_naming_an_unknown_fact_is_rejected() -> None:
-    def composer(_payload: dict[str, Any]) -> str:
-        return json.dumps({"segments": [{"text": "{f1} is in {f9}.", "cites": ["f1"]}]})
-
-    turn = ask("visitor", "Where is the Audimax?", where("Audimax"), composer)
-
-    assert turn["cause"] == "composition-rejected"
-    assert turn["trace"]["composition_rejection"] == ["segment 1 names f9, which is not a fact"]
-
-
-# --- the model unreachable ----------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("planner", "composer", "calls"),
-    [(None, located, []), (lambda _p: where("Audimax"), None, ["planning"])],
-)
-def test_an_unreachable_model_answers_nothing(
-    planner: Any, composer: Any, calls: list[str]
-) -> None:
+def test_an_unreachable_planner_answers_nothing() -> None:
     state = {"snapshot": fixture.SNAPSHOT, "persona": "visitor", "turns": 3, "place": AUDIMAX}
-
-    turn = ask("visitor", "Where is the Audimax?", planner, composer, state=state, status=503)
-
+    turn = ask("visitor", "Where is the Audimax?", None, located, state=state, status=503)
     assert turn["kind"] == "unavailable"
     assert [s["text"] for s in turn["segments"]] == [
         "The language model could not be reached, so there is no answer."
@@ -665,7 +638,7 @@ def test_an_unreachable_model_answers_nothing(
     assert all(s["citations"] == [] for s in turn["segments"])
     assert turn["candidates"] == []
     assert turn["state"] == {**NOTHING_HELD, **state}
-    assert [call["purpose"] for call in turn["llm_calls"]] == calls
+    assert turn["llm_calls"] == []
     assert turn["recovery"] == "not-needed"
 
 

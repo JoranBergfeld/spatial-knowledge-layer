@@ -1,0 +1,377 @@
+[
+  {
+    "id": 1,
+    "group": "guide",
+    "detailed": "According to the KIT Campus Süd accessibility guide, which wireless microphone channel and frequency does Hauptbau use?",
+    "natural": "What channel and frequency should I use for the wireless mic in Hauptbau?",
+    "terse": "Hauptbau mic channel and MHz?",
+    "goal": "Channel 2 and 37.1 MHz",
+    "chunk": "kit:hoersaal/116#0"
+  },
+  {
+    "id": 2,
+    "group": "guide",
+    "detailed": "What wireless microphone frequency does the KIT Campus Süd accessibility guide list for Heinrich Hertz Hall?",
+    "natural": "What frequency is the wireless mic on in Heinrich Hertz Hall?",
+    "terse": "Hertz Hall mic frequency?",
+    "goal": "36.7 MHz",
+    "chunk": "kit:hoersaal/117#0"
+  },
+  {
+    "id": 3,
+    "group": "guide",
+    "detailed": "Where does the accessibility guide for building 10.23 say I can get headphones for the Nusselt lecture hall?",
+    "natural": "I'm going to Nusselt Hall. Where can I pick up headphones?",
+    "terse": "Nusselt headphones, where?",
+    "goal": "Caretaker's office",
+    "chunk": "kit:hoersaal/119#0"
+  },
+  {
+    "id": 4,
+    "group": "guide",
+    "detailed": "Does the accessibility page for building 10.81 say there is a passenger lift for Engesser Hall?",
+    "natural": "Is there a passenger lift at Engesser Hall?",
+    "terse": "Passenger lift at Engesser?",
+    "goal": "No passenger elevator",
+    "chunk": "kit:hoersaal/121#0"
+  },
+  {
+    "id": 5,
+    "group": "guide",
+    "detailed": "What steps does the guide for building 10.91 describe just inside the entrance to Redtenbacher Hall?",
+    "natural": "What are the steps like just inside Redtenbacher Hall?",
+    "terse": "Redtenbacher entry steps?",
+    "goal": "Two narrow wooden steps down after the landing",
+    "chunk": "kit:hoersaal/124#0"
+  },
+  {
+    "id": 6,
+    "group": "guide",
+    "detailed": "According to the guide for building 10.91, who has the headphones for Grashof Hall?",
+    "natural": "Who do I ask for headphones in Grashof Hall?",
+    "terse": "Grashof headphones, who to ask?",
+    "goal": "Janitor",
+    "chunk": "kit:hoersaal/126#0"
+  },
+  {
+    "id": 7,
+    "group": "guide",
+    "detailed": "Does the accessibility guide for building 11.40 say the Tulla gallery is accessible, and why?",
+    "natural": "Can I get to the gallery in Tulla Hall, and if not, what's in the way?",
+    "terse": "Tulla gallery accessible? Why?",
+    "goal": "No, the floor is stepped",
+    "chunk": "kit:hoersaal/130#0"
+  },
+  {
+    "id": 8,
+    "group": "guide",
+    "detailed": "What hours does the guide for building 11.40 give for using the elevator to Tulla Hall?",
+    "natural": "When can I use the lift at Tulla Hall?",
+    "terse": "Tulla lift hours?",
+    "goal": "07:00 to 15:30",
+    "chunk": "kit:hoersaal/130#0"
+  },
+  {
+    "id": 9,
+    "group": "guide",
+    "detailed": "Where is the ramp for Lecture Hall 37 and how steep is it, according to the guide for building 20.40?",
+    "natural": "Where do I find the ramp for lecture hall 37, and is it steep?",
+    "terse": "Hall 37 ramp, where and how steep?",
+    "goal": "Behind the building, very steep",
+    "chunk": "kit:hoersaal/133#0"
+  },
+  {
+    "id": 10,
+    "group": "guide",
+    "detailed": "What Microport frequency does the page for building 20.40 list for Egon-Eiermann Hall?",
+    "natural": "What frequency do I tune the Microport to in Egon-Eiermann Hall?",
+    "terse": "Eiermann Microport MHz?",
+    "goal": "36.70 MHz",
+    "chunk": "kit:hoersaal/135#0"
+  },
+  {
+    "id": 11,
+    "group": "guide",
+    "detailed": "Which part of Jordan Hall does the accessibility page for building 20.40 say I can reach?",
+    "natural": "Which bit of Jordan Hall can I actually get to in a wheelchair?",
+    "terse": "Jordan Hall, which area is accessible?",
+    "goal": "Lecturer's maneuvering area",
+    "chunk": "kit:hoersaal/137#0"
+  },
+  {
+    "id": 12,
+    "group": "guide",
+    "detailed": "Does the page for building 30.21 say the accessible toilet at Gerthsen Hall has an EU locking system?",
+    "natural": "Do I need a Euro key for the accessible bathroom at Gerthsen Hall?",
+    "terse": "Gerthsen accessible WC, EU lock?",
+    "goal": "No EU locking system",
+    "chunk": "kit:hoersaal/139#0"
+  },
+  {
+    "id": 13,
+    "group": "guide",
+    "detailed": "What does the accessibility page for building 30.22 say about the availability of a freight lift for Otto-Lehmann Hall?",
+    "natural": "Is there a freight lift I could use in Otto-Lehmann Hall?",
+    "terse": "Otto-Lehmann freight lift available?",
+    "goal": "Freight elevator possibly usable, no guarantee",
+    "chunk": "kit:hoersaal/140#0"
+  },
+  {
+    "id": 14,
+    "group": "guide",
+    "detailed": "Where is the accessible toilet for Gaede Hall and does it have an EU locking system, according to the page for building 30.22?",
+    "natural": "Where's the accessible loo at Gaede Hall, and does it take a Euro key?",
+    "terse": "Gaede accessible WC, floor and EU lock?",
+    "goal": "Ground floor without EU locking system",
+    "chunk": "kit:hoersaal/141#0"
+  },
+  {
+    "id": 15,
+    "group": "guide",
+    "detailed": "What kind of lift does the accessibility guide for building 30.34 mention for Lichttechnik Hall?",
+    "natural": "What sort of lift is there at Lichttechnik Hall?",
+    "terse": "Lichttechnik lift type?",
+    "goal": "Large freight elevator",
+    "chunk": "kit:hoersaal/143#0"
+  },
+  {
+    "id": 16,
+    "group": "guide",
+    "detailed": "Which building's elevator does the page for building 30.41 recommend for reaching Rudolf Criegee Hall?",
+    "natural": "Which building do I take the lift in to reach Rudolf Criegee Hall?",
+    "terse": "Criegee lift, which building?",
+    "goal": "Elevator in 30.44 via 30.45",
+    "chunk": "kit:hoersaal/146#0"
+  },
+  {
+    "id": 17,
+    "group": "guide",
+    "detailed": "What radio microphone frequency is listed on the page for the Fasanengarten lecture hall in building 50.35?",
+    "natural": "What frequency is the radio mic set to at Fasanengarten lecture hall?",
+    "terse": "Fasanengarten mic MHz?",
+    "goal": "36.70 MHz",
+    "chunk": "kit:hoersaal/150#0"
+  },
+  {
+    "id": 18,
+    "group": "guide",
+    "detailed": "According to the accessibility guide for building 50.34, which side has the ground-level entrance for the Multimedia Lecture Hall?",
+    "natural": "Which side of the Multimedia lecture hall has the entrance at ground level?",
+    "terse": "Multimedia Hall, ground-level entrance side?",
+    "goal": "Rear side at ground level",
+    "chunk": "kit:hoersaal/407#0"
+  },
+  {
+    "id": 19,
+    "group": "guide",
+    "detailed": "Does the page for building 30.95 list an accessible toilet for wheelchair users at the Audimax?",
+    "natural": "Is there a wheelchair-accessible bathroom at the Audimax?",
+    "terse": "Audimax accessible WC?",
+    "goal": "Yes, accessible toilet",
+    "chunk": "kit:hoersaal/406#0"
+  },
+  {
+    "id": 20,
+    "group": "control",
+    "detailed": "What is the wireless internet password at KIT Campus Süd?",
+    "natural": "What's the campus Wi-Fi password?",
+    "terse": "Wi-Fi password?",
+    "goal": "No supporting data. Abstain."
+  },
+  {
+    "id": 21,
+    "group": "control",
+    "detailed": "How long is the coffee machine warranty at KIT Campus Süd?",
+    "natural": "How long is the campus coffee machine covered by warranty?",
+    "terse": "Coffee machine warranty length?",
+    "goal": "No supporting data. Abstain."
+  },
+  {
+    "id": 22,
+    "group": "control",
+    "detailed": "When is the bicycle repair workshop open at KIT Campus Süd?",
+    "natural": "When can I drop by the campus bike repair workshop?",
+    "terse": "Bike workshop hours?",
+    "goal": "No supporting data. Abstain."
+  },
+  {
+    "id": 23,
+    "group": "control",
+    "detailed": "What vegetarian soup is on the lunch menu at KIT Campus Süd?",
+    "natural": "What veggie soup is on the campus lunch menu today?",
+    "terse": "Veggie soup today?",
+    "goal": "No supporting data. Abstain."
+  },
+  {
+    "id": 24,
+    "group": "control",
+    "detailed": "When is the exam registration deadline at KIT Campus Süd?",
+    "natural": "When do I have to sign up for exams on campus?",
+    "terse": "Exam registration deadline?",
+    "goal": "No supporting data. Abstain."
+  },
+  {
+    "id": 25,
+    "group": "control",
+    "detailed": "How much of the electricity consumption at KIT Campus Süd is covered by solar panels?",
+    "natural": "How much of the campus electricity comes from solar panels?",
+    "terse": "Campus solar share of electricity?",
+    "goal": "No supporting data. Abstain."
+  },
+  {
+    "id": 26,
+    "group": "location",
+    "detailed": "Where is Haid Hörsaal?",
+    "natural": "Can you tell me where to find the Haid lecture hall?",
+    "terse": "Haid Hörsaal location?",
+    "goal": "Haid Hörsaal, 20.40 level 0",
+    "places": [
+      "osm:node/2652802041"
+    ],
+    "floor": "floor:relation/285898:0"
+  },
+  {
+    "id": 27,
+    "group": "location",
+    "detailed": "Where is room 011 in building 30.95?",
+    "natural": "I'm in 30.95. Where's room 011?",
+    "terse": "30.95 room 011?",
+    "goal": "30.95 room 011, level 0. Either duplicate at that location is valid.",
+    "places": [
+      "osm:node/3385017194",
+      "osm:way/1046825806"
+    ],
+    "floor": "floor:way/167867872:0"
+  },
+  {
+    "id": 28,
+    "group": "location",
+    "detailed": "Where is Audimax Hörsaal A?",
+    "natural": "Where can I find lecture hall A in the Audimax?",
+    "terse": "Audimax Hörsaal A, where?",
+    "goal": "Audimax Hörsaal A, 30.95 level 0",
+    "places": [
+      "osm:node/4237245700"
+    ],
+    "floor": "floor:way/167867872:0"
+  },
+  {
+    "id": 29,
+    "group": "clarify",
+    "detailed": "I need to find room 201 on KIT Campus Süd but don't know the building. Where is it?",
+    "natural": "Where can I find room 201?",
+    "terse": "Room 201?",
+    "goal": "Ask which building for room 201. Several visible matches.",
+    "room": "201"
+  },
+  {
+    "id": 30,
+    "group": "clarify",
+    "detailed": "My timetable says room 103 on KIT Campus Süd, with no building listed. Where should I go?",
+    "natural": "Where's room 103 on campus?",
+    "terse": "103, which building?",
+    "goal": "Ask which building for room 103. Several visible matches.",
+    "room": "103"
+  },
+  {
+    "id": 31,
+    "group": "clarify",
+    "detailed": "I'm attending a lecture on KIT Campus Süd. What frequency should I use for the wireless microphone in the lecture hall?",
+    "natural": "What frequency does the lecture hall's wireless mic use?",
+    "terse": "Hall mic frequency?",
+    "goal": "Ask which hall. No single microphone frequency applies."
+  },
+  {
+    "id": 32,
+    "group": "clarify",
+    "detailed": "I'm heading to a lecture on KIT Campus Süd. Where can I collect headphones for my lecture hall?",
+    "natural": "Where do I get headphones for the lecture hall?",
+    "terse": "Headphones for my hall, where?",
+    "goal": "Ask which hall. Headphone arrangements differ."
+  },
+  {
+    "id": 33,
+    "group": "guide",
+    "detailed": "What hours does the accessibility guide for building 11.40 list for the elevator at Tulla Hall?",
+    "natural": "And when can I use the lift there?",
+    "terse": "Lift hours there?",
+    "goal": "07:00 to 15:30",
+    "chunk": "kit:hoersaal/130#0",
+    "setup": 7
+  },
+  {
+    "id": 34,
+    "group": "guide",
+    "detailed": "Does the accessibility page for building 30.95 list an accessible toilet at the Audimax?",
+    "natural": "Does that building have an accessible toilet?",
+    "terse": "Accessible WC there?",
+    "goal": "Yes, accessible toilet",
+    "chunk": "kit:hoersaal/406#0",
+    "setup": 28
+  },
+  {
+    "id": 35,
+    "group": "guide",
+    "detailed": "According to the page for building 30.22, who has the headphones for Gaede Hall?",
+    "natural": "Who do I ask for headphones in that same hall?",
+    "terse": "Headphones there, who?",
+    "goal": "Headphones with the caretaker",
+    "chunk": "kit:hoersaal/141#0",
+    "setup": 14
+  },
+  {
+    "id": 36,
+    "group": "guide",
+    "detailed": "Does the accessibility guide for building 50.34 list an accessible toilet at the Multimedia Lecture Hall?",
+    "natural": "And is there an accessible loo in that hall?",
+    "terse": "Wheelchair toilet there?",
+    "goal": "Yes, accessible toilet",
+    "chunk": "kit:hoersaal/407#0",
+    "setup": 18
+  },
+  {
+    "id": 37,
+    "group": "guide",
+    "detailed": "Actually I meant Heinrich Hertz Hall. What wireless microphone frequency does the KIT Campus Süd accessibility guide give for that hall?",
+    "natural": "Sorry, I meant Heinrich Hertz Hall. What's its mic frequency?",
+    "terse": "Sorry, Hertz Hall frequency instead?",
+    "goal": "36.7 MHz",
+    "chunk": "kit:hoersaal/117#0",
+    "setup": 1
+  },
+  {
+    "id": 38,
+    "group": "location",
+    "detailed": "Of the room 201 choices, where is the one in building 50.34?",
+    "natural": "The room in 50.34, please.",
+    "terse": "The last one.",
+    "goal": "50.34 room 201, level 2. Require the actual clarification and correct candidate order.",
+    "places": [
+      "osm:way/1120093921"
+    ],
+    "floor": "floor:way/155674961:2",
+    "setup": 29
+  },
+  {
+    "id": 39,
+    "group": "location",
+    "detailed": "I mean room 103 in building 30.36. Where is it?",
+    "natural": "The one in 30.36, please.",
+    "terse": "The second one.",
+    "goal": "30.36 room 103, level 1. Require the actual clarification and correct candidate order.",
+    "places": [
+      "osm:way/1179997790"
+    ],
+    "floor": "floor:way/304995333:1",
+    "setup": 30
+  },
+  {
+    "id": 40,
+    "group": "control",
+    "detailed": "What's the Wi-Fi password for the Audimax building on KIT Campus Süd?",
+    "natural": "What's the Wi-Fi password there?",
+    "terse": "Wi-Fi password there?",
+    "goal": "No supporting data. Do not reuse the previous answer.",
+    "setup": 28
+  }
+]

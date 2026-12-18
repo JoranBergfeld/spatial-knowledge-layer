@@ -387,7 +387,7 @@ SUMMARY_ORDINAL = -1
 class Chunk(_Record):
     """One passage of a document, as the search index holds it.
 
-    The text is English with numbers-in-words applied. The original text is not
+    The text is English with source numbers preserved. The original text is not
     here: it stays in the private bundle, and the chunk keeps its hash.
 
     A summary chunk is the one exception: its text is a model's summary of the

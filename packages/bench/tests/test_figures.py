@@ -166,3 +166,87 @@ def test_a_hand_written_file_in_another_format_is_refused(tmp_path: Path) -> Non
 
     with pytest.raises(GoldError, match="spatial-hand-written@1"):
         questions.load_hand_written(path)
+
+
+def test_a_correct_resolver_trace_does_not_excuse_an_incorrect_answer() -> None:
+    from spatial_bench.check import compare
+    from spatial_bench.run import Asked
+
+    q = questions.Question.model_validate(
+        {
+            "id": "loc",
+            "pair": "loc",
+            "template": "where",
+            "persona": "visitor",
+            "shape": "place-location",
+            "question": "Where is A?",
+            "slots": {},
+            "expected": {"kind": "answer", "ids": ["a"], "within": ["x", "b"]},
+        }
+    )
+    segment = {
+        "text": "A is in B, X.",
+        "citations": [{"space_id": key.lower(), "label": key} for key in ("A", "B", "X")],
+    }
+    turn = {
+        "kind": "answer",
+        "trace": {"plans": [{"steps": [{"tool": "resolve_place", "ids": ["a"]}]}]},
+        "segments": [segment],
+    }
+    asked = Asked(q, 200, turn, (), (), ())
+    assert compare(asked).ok
+    for text in ("A.", "A is not in B, X.", "A is in B, X. It is closed."):
+        segment["text"] = text
+        assert not compare(asked).ok
+    segment["text"] = "A is in B, X."
+    segment["citations"][1]["space_id"] = "a"
+    assert not compare(asked).ok
+
+
+def test_a_matching_summary_cannot_promote_unrelated_pages_of_a_long_manual(tmp_path: Path) -> None:
+    from spatial_bench.legacy import SummaryBaseline
+    from spatial_core.records import Chunk, ChunkRole, DocumentKind, LinkStatus, Persona
+    from spatial_core.search import IndexEntry, IndexRef, LocalIndex
+    from spatial_service.places import Venue
+    from spatial_service.retrieval import Anchors, Retriever
+
+    def entry(doc: str, ordinal: int, text: str) -> IndexEntry:
+        chunk = Chunk(
+            id=f"{doc}#{ordinal}",
+            document_id=doc,
+            ordinal=ordinal,
+            role=ChunkRole.SUMMARY if ordinal < 0 else ChunkRole.PASSAGE,
+            kind=DocumentKind.MANUAL,
+            title="Manual",
+            text=text,
+            language="en",
+            url="https://example.org",
+            original_text_sha256="a" * 64,
+            translated=False,
+            space_ids=("room",),
+            asset_type_ids=(),
+            asset_ids=(),
+            ancestor_ids=(),
+            clearance_class=Persona.VISITOR,
+            link_status=LinkStatus.ONLINE,
+            link_checked_on="2026-01-01",
+        )
+        return IndexEntry(chunk=chunk, vector=(1.0,))
+
+    index = LocalIndex(tmp_path)
+    index.create("demo", 1)
+    index.upload(
+        "demo",
+        [
+            entry("a", -1, "service service service"),
+            *(entry("a", n, "Parts list.") for n in range(10)),
+            entry("b", 0, "For service call the supervisor."),
+        ],
+    )
+    venue = Venue("v", Persona.VISITOR, {}, index=IndexRef("demo"))
+    anchors = Anchors("places", "room", space_ids=frozenset({"room"}))
+    new = Retriever(index).retrieve(venue, anchors, "service")
+    old = SummaryBaseline(index).compare(new)
+    assert len(old) == 5
+    assert all(p.chunk.document_id == "a" and p.via_summary for p in old)
+    assert [p.chunk.id for p in new.passages] == ["b#0"]

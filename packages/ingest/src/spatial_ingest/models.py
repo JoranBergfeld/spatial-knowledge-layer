@@ -14,6 +14,7 @@ the manifest's ingestion spend comes from.
 
 from __future__ import annotations
 
+import math
 import os
 import time
 from collections.abc import Callable, Mapping
@@ -107,6 +108,8 @@ class Models(Protocol):
 
     def embed(self, text: str) -> Embedded: ...
 
+    def embed_many(self, texts: list[str]) -> list[Embedded]: ...
+
 
 def _post(
     url: str,
@@ -141,14 +144,30 @@ def _post(
     raise AssertionError("unreachable: the last attempt returns or raises")
 
 
-def _embedded(answer: dict[str, Any], deployment: str) -> Embedded:
+def _embedded(answer: dict[str, Any], deployment: str, count: int) -> list[Embedded]:
+    """Restore request order and apportion the provider's batch token total exactly."""
     try:
-        return Embedded(
-            vector=tuple(float(value) for value in answer["data"][0]["embedding"]),
-            deployment=deployment,
-            model=str(answer.get("model") or deployment),
-            input_tokens=int(answer["usage"]["prompt_tokens"]),
-        )
+        rows = answer["data"]
+        ordered = sorted(rows, key=lambda row: row["index"])
+        if [row["index"] for row in ordered] != list(range(count)):
+            raise ValueError("incomplete or duplicate embedding indices")
+        tokens, remainder = divmod(int(answer["usage"]["prompt_tokens"]), count)
+        result = []
+        for n, row in enumerate(ordered):
+            vector = tuple(map(float, row["embedding"]))
+            if not vector or not all(map(math.isfinite, vector)) or not any(vector):
+                raise ValueError("empty, zero or non-finite vector")
+            result.append(
+                Embedded(
+                    vector,
+                    deployment,
+                    str(answer.get("model") or deployment),
+                    tokens + int(n < remainder),
+                )
+            )
+        if len({len(item.vector) for item in result}) != 1:
+            raise ValueError("inconsistent vector dimensions")
+        return result
     except (KeyError, IndexError, TypeError, ValueError) as error:
         raise ModelError(f"{deployment} answered something unreadable: {error!r}") from error
 
@@ -177,7 +196,10 @@ class OpenAIEmbeddings:
         self._sleep = sleep
 
     def embed(self, text: str) -> Embedded:
-        body: dict[str, Any] = {"model": self.model, "input": [text]}
+        return self.embed_many([text])[0]
+
+    def embed_many(self, texts: list[str]) -> list[Embedded]:
+        body: dict[str, Any] = {"model": self.model, "input": texts}
         if self._dimensions is not None:
             body["dimensions"] = self._dimensions
         answer = _post(
@@ -188,7 +210,10 @@ class OpenAIEmbeddings:
             what=f"embeddings on {self.model}",
             sleep=self._sleep,
         )
-        return _embedded(answer, self.model)
+        result = _embedded(answer, self.model, len(texts))
+        if self._dimensions is not None and len(result[0].vector) != self._dimensions:
+            raise ModelError(f"expected {self._dimensions} embedding dimensions")
+        return result
 
 
 class OpenAIChat:
@@ -276,10 +301,25 @@ class AzureOpenAI:
         return self._chat(instruction, text, "summary")
 
     def embed(self, text: str) -> Embedded:
+        return self.embed_many([text])[0]
+
+    def embed_many(self, texts: list[str]) -> list[Embedded]:
         if self._embeddings is not None:
-            return self._embeddings.embed(text)
+            return self._embeddings.embed_many(texts)
         deployment = self.embedding_deployment
-        return _embedded(self._post(deployment, "embeddings", {"input": [text]}), deployment)
+        return _embedded(
+            self._post(deployment, "embeddings", {"input": texts}), deployment, len(texts)
+        )
+
+
+def configured_dimensions(env: Mapping[str, str] | None = None) -> int | None:
+    env = os.environ if env is None else env
+    value = env.get(EMBEDDING_DIMENSIONS_ENV)
+    if not value or not env.get(EMBEDDING_BASE_URL_ENV):
+        return None
+    if not value.isdecimal() or int(value) <= 0:
+        raise ModelError(f"{EMBEDDING_DIMENSIONS_ENV} must be a positive integer")
+    return int(value)
 
 
 def configured_embedding(env: Mapping[str, str] | None = None) -> str | None:
@@ -310,11 +350,7 @@ def from_env(env: Mapping[str, str] | None = None) -> Models:
         )
     embeddings = None
     if v1:
-        dimensions = env.get(EMBEDDING_DIMENSIONS_ENV)
-        try:
-            size = int(dimensions) if dimensions else None
-        except ValueError as error:
-            raise ModelError(f"{EMBEDDING_DIMENSIONS_ENV} is not a number") from error
+        size = configured_dimensions(env)
         embeddings = OpenAIEmbeddings(
             base_url=env[EMBEDDING_BASE_URL_ENV],
             api_key=env[EMBEDDING_API_KEY_ENV],

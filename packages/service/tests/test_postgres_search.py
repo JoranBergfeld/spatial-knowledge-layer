@@ -23,7 +23,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 import fixture
 import papers
 from spatial_core.records import ChunkRole, Persona
-from spatial_core.search import Filter, LocalIndex, Query
+from spatial_core.search import Filter, IndexEntry, LocalIndex, Query
 from spatial_core.stores import READER_ROLE
 from spatial_ingest.load import load
 from spatial_ingest.promote import promote
@@ -230,3 +230,74 @@ def test_a_question_becomes_an_any_of_tsquery_with_no_syntax_in_it(
     text: str, expected: str
 ) -> None:
     assert keywords(text) == expected
+
+
+def test_weak_vectors_are_filtered_but_keyword_hits_can_still_qualify(
+    stores: tuple[str, str], stand_in: LocalIndex
+) -> None:
+    _, reader_url = stores
+    only = Filter(
+        tuple(Persona),
+        asset_type_ids=frozenset(
+            {next(c.asset_type_ids[0] for c in papers.passages() if c.id == "manual:p1#0")}
+        ),
+        roles=(ChunkRole.PASSAGE,),
+    )
+    vector = tuple(
+        -n for n in next(e.vector for e in papers.entries() if e.chunk.id == "manual:p1#0")
+    )
+    for index in (stand_in, PostgresSearch(reader_url)):
+        assert not index.search(papers.INDEX, Query("penguin", only, vector, min_cosine=0.25))
+        hits = index.search(papers.INDEX, Query("busbar", only, vector, min_cosine=0.25))
+        assert [h.chunk.id for h in hits] == ["manual:p1#0"]
+        assert hits[0].cosine == pytest.approx(-1)
+
+
+def test_guide_catalogue_use_the_same_visible_anchors_and_clearance_as_search(
+    stores: tuple[str, str], stand_in: LocalIndex
+) -> None:
+    _, reader_url = stores
+    reader = PostgresSearch(reader_url)
+    for chosen in _filters():
+        assert reader.guide_catalogue(papers.INDEX, chosen) == stand_in.guide_catalogue(
+            papers.INDEX, chosen
+        )
+
+
+def test_guide_catalogue_exposes_only_visible_field_names(
+    stores: tuple[str, str], tmp_path: Path
+) -> None:
+    owner_url, reader_url = stores
+    name = "labelled-guides"
+    local = LocalIndex(tmp_path)
+    writer = PostgresSearchIndex(owner_url)
+    source = next(c for c in papers.passages() if c.document_id == "page:audimax")
+    entries = []
+    for identifier, clearance, body in (
+        ("public", Persona.VISITOR, "Opening hours: 10:00 to 18:00\r\nBuilding access: west"),
+        ("private", Persona.MAINTENANCE, "Service log: replaced"),
+    ):
+        heading = "10.10 Lecture Hall" if identifier == "public" else "10.10 Private Hall"
+        text = f"{heading}\n{body}"
+        chunk = source.model_copy(
+            update={
+                "id": identifier,
+                "title": "10.10 Hörsaal",
+                "text": text,
+                "clearance_class": clearance,
+            }
+        )
+        entries.append(IndexEntry(chunk=chunk, vector=papers.vector(text)))
+    chosen = Filter((Persona.VISITOR,), space_ids=frozenset({papers.AUDIMAX}))
+    for store in (local, writer):
+        store.create(name, papers.DIMENSIONS)
+        store.upload(name, entries)
+    for reader in (local, PostgresSearch(reader_url)):
+        assert reader.guide_catalogue(name, chosen) == [
+            (
+                "10.10 Hörsaal",
+                papers.AUDIMAX,
+                ["Opening hours", "Building access"],
+                "10.10 Lecture Hall",
+            )
+        ]

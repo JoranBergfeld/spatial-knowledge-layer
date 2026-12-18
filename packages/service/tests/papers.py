@@ -277,20 +277,9 @@ def first_sentence(text: str) -> str:
     return text.split(". ")[0].split("\n")[0].rstrip(".") + "."
 
 
-def _about(payload: dict[str, Any]) -> dict[str, Any]:
-    """The segment of facts a document answer opens with."""
-    if "subject" in payload:
-        return {"text": f"About {{{payload['subject']}}}.", "cites": [payload["subject"]]}
-    refs = " and ".join(f"{{{ref}}}" for ref in payload["total"])
-    return {
-        "text": f"{{{payload['scope']}}} holds {refs}.",
-        "cites": [payload["scope"], *payload["total"]],
-    }
-
-
 def quoting(payload: dict[str, Any]) -> str:
     """A composer that says what was found, then quotes each passage's first sentence."""
-    segments = [_about(payload)]
+    segments = []
     for passage in payload["passages"]:
         segments.append(
             {
@@ -305,7 +294,7 @@ def saying(*segments: dict[str, Any]) -> Any:
     """A composer that opens with the facts and then writes exactly these segments."""
 
     def composer(payload: dict[str, Any]) -> str:
-        return json.dumps({"segments": [_about(payload), *segments]})
+        return json.dumps({"segments": list(segments)})
 
     return composer
 

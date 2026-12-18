@@ -2,7 +2,7 @@
 
 Ingestion writes an index at load and the service searches it. Writing goes
 through SearchIndex and searching through SearchQueries, so neither side cares
-whether the index is a table in Postgres, Azure AI Search or the stand-in below.
+whether the index is a table in Postgres or the stand-in below.
 Structured facts never come from here, only prose.
 
 LocalIndex is that stand-in: one JSON file per index in a directory. It is what
@@ -11,7 +11,7 @@ the tests use and what a laptop uses.
 A query is words, a vector and a filter, and the answer is hybrid: a keyword
 ranking and a vector ranking fused with RRF, inside document search and nowhere
 else. The filter is a value, not a string, so the stand-in can apply it and the
-other two can render it, and there is one definition of which chunk passes:
+database can render it, and there is one definition of which chunk passes:
 Filter.matches.
 
 An index holds passages and one summary per document, told apart by role. A
@@ -32,14 +32,24 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict
 
-from spatial_core.records import Chunk, ChunkRole, Persona
+from spatial_core.records import Chunk, ChunkRole, DocumentKind, Persona
 
 # Names a directory for LocalIndex. Ingestion and the service read the same one.
 SEARCH_DIR_ENV = "SPATIAL_SEARCH_DIR"
-# The semantic configuration an Azure index carries, for when the ranker is switched on.
-SEMANTIC_CONFIGURATION = "chunks"
-# The constant in reciprocal rank fusion. Azure AI Search uses the same.
 RRF_K = 60
+
+# Match only short field names after the guide heading. Shared by Python and PostgreSQL.
+GUIDE_LABEL = r"\n([^\r\n:]{1,60}):"
+GuideEntry = tuple[str, str, list[str], str]
+
+
+def guide_alias(title: str, heading: str) -> str:
+    """Only accept short translated headings with the same building identifier."""
+    heading = heading.strip()
+    if heading == title or len(heading) > 200 or ":" in heading:
+        return title
+    match = re.match(r"\d+\.\d+\s", title)
+    return heading if match and heading.startswith(match[0]) else title
 
 
 @dataclass(frozen=True)
@@ -98,6 +108,8 @@ class IndexRef:
     query_prompt: str = ""
     # The size of the index's vectors. A longer query vector is cut to it (Matryoshka).
     dimensions: int | None = None
+    # Before the prefix became optional, every Gemma bundle used it.
+    summary_prefix: bool = True
 
 
 @dataclass(frozen=True)
@@ -143,8 +155,8 @@ class Query:
     # The embedding of the text. None searches by keyword alone.
     vector: tuple[float, ...] | None = None
     top: int = 5
-    # Rerank the fused results with the semantic ranker. Off unless asked for.
-    semantic_ranker: bool = False
+    # Minimum raw cosine for a vector vote. Keyword matches qualify independently.
+    min_cosine: float = -1.0
 
 
 @dataclass(frozen=True)
@@ -153,6 +165,7 @@ class Hit:
     # From 1, best first.
     rank: int
     score: float
+    cosine: float | None = None
 
 
 class SearchQueries(Protocol):
@@ -220,6 +233,19 @@ class LocalIndex:
     def chunks(self, name: str) -> list[Chunk]:
         return [entry.chunk for entry in self.entries(name)]
 
+    def guide_catalogue(self, name: str, chosen: Filter) -> list[GuideEntry]:
+        return sorted(
+            (
+                chunk.title,
+                key,
+                re.findall(GUIDE_LABEL, chunk.text),
+                guide_alias(chunk.title, chunk.text.partition("\n")[0]),
+            )
+            for chunk in self.chunks(name)
+            if chunk.kind == DocumentKind.ACCESSIBILITY_PAGE and chosen.matches(chunk)
+            for key in chosen.space_ids.intersection(chunk.space_ids)
+        )
+
     def delete(self, name: str) -> None:
         self._path(name).unlink(missing_ok=True)
 
@@ -227,10 +253,7 @@ class LocalIndex:
         return self._path(name).is_file()
 
     def search(self, name: str, query: Query) -> list[Hit]:
-        """Hybrid, roughly as Azure does it: BM25-ish keywords and cosine, fused with RRF.
-
-        There is no semantic ranker here, so that switch changes nothing.
-        """
+        """Hybrid keyword and cosine rankings fused with RRF."""
         if not self.exists(name):
             return []
         pool = [entry for entry in self.entries(name) if query.filter.matches(entry.chunk)]
@@ -259,9 +282,15 @@ class LocalIndex:
         rankings = [
             sorted((i for i, s in by_keyword.items() if s > 0), key=lambda i: (-by_keyword[i], i))
         ]
+        by_vector: dict[str, float] = {}
         if query.vector is not None:
             by_vector = {e.chunk.id: _cosine(query.vector, e.vector) for e in pool}
-            rankings.append(sorted(by_vector, key=lambda i: (-by_vector[i], i)))
+            rankings.append(
+                sorted(
+                    (i for i in by_vector if by_vector[i] >= query.min_cosine),
+                    key=lambda i: (-by_vector[i], i),
+                )
+            )
         fused: dict[str, float] = {}
         for ranking in rankings:
             for position, chunk_id in enumerate(ranking, start=1):
@@ -269,6 +298,11 @@ class LocalIndex:
         chunks = {entry.chunk.id: entry.chunk for entry in pool}
         ordered = sorted(fused, key=lambda i: (-fused[i], i))[: query.top]
         return [
-            Hit(chunk=chunks[chunk_id], rank=rank, score=fused[chunk_id])
+            Hit(
+                chunk=chunks[chunk_id],
+                rank=rank,
+                score=fused[chunk_id],
+                cosine=by_vector.get(chunk_id),
+            )
             for rank, chunk_id in enumerate(ordered, start=1)
         ]

@@ -13,12 +13,11 @@ from typing import Any
 
 from spatial_core.records import PERSONAS, Chunk, ChunkRole, Persona
 from spatial_core.search import LocalIndex
-from spatial_ingest.search import AzureSearchIndex
-from stubs import AzureSearch, OpenAI
+from stubs import OpenAI
 from test_load import C, ingest, read_jsonl, rewrite
-from test_load_documents import INDEX_C, Bundle, azure, bundle, chunks, edit_manifest, failures
+from test_load_documents import INDEX_C, Bundle, bundle, edit_manifest, failures
 
-__all__ = ["azure", "bundle"]
+__all__ = ["bundle"]
 
 
 def summaries(bundle: Path) -> list[dict[str, Any]]:
@@ -185,21 +184,3 @@ def test_reloading_a_bundle_reuses_its_summaries_and_makes_none(
     held = {chunk.id: chunk.text for chunk in LocalIndex(search_dir).chunks(INDEX_C)}
     for summary in summaries(built):
         assert held[summary["id"]] == summary["text"]
-
-
-def test_the_azure_index_can_tell_a_summary_from_a_passage(
-    bundle: Bundle, database_url: str, azure: AzureSearch
-) -> None:
-    built = bundle(C)
-
-    assert ingest("load", built, database_url) == 0
-
-    fields = {field["name"]: field for field in azure.definitions[INDEX_C]["fields"]}
-    assert fields["role"]["filterable"] is True
-    roles = {document["id"]: document["role"] for document in azure.documents[INDEX_C].values()}
-    assert roles["manual:b1#0"] == "passage" and roles["manual:b1#summary"] == "summary"
-    assert sorted(roles) == sorted(
-        [*(c["id"] for c in chunks(built)), *(s["id"] for s in summaries(built))]
-    )
-    client = AzureSearchIndex(endpoint=azure.url, api_key="search-key")
-    assert sum(1 for c in client.chunks(INDEX_C) if c.role is ChunkRole.SUMMARY) == 7

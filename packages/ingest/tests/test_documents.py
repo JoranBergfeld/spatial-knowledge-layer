@@ -242,15 +242,15 @@ def test_each_chunk_keeps_the_originals_language_url_and_text_hash(
     assert kept["english"] == prose.GAEDE_TRANSLATED
 
 
-def test_small_counts_times_and_floors_are_in_words_and_measures_stay_digits(
+def test_source_numbers_are_preserved(
     bundle: Path,
 ) -> None:
     (gaede,) = chunks(bundle, "hall:gaede")
 
     assert gaede["text"] == prose.GAEDE_ENGLISH
-    assert "second upper floor" in gaede["text"]
-    assert "two steps" in gaede["text"]
-    assert "seven thirty" in gaede["text"]
+    assert "2nd upper floor" in gaede["text"]
+    assert "2 steps" in gaede["text"]
+    assert "7:30" in gaede["text"]
     assert "90 cm" in gaede["text"]
     assert "37.1 MHz" in gaede["text"]
     # English originals get the rule too: "every 12 months" is a measure and stays.
@@ -383,7 +383,8 @@ def test_the_manifest_records_what_made_each_translation(bundle: Path) -> None:
         models.PROMPT_VERSION in manifest(bundle)["parts"]["documents/chunks.jsonl"]["produced_by"]
     )
     assert (
-        "numbers-in-words@2" in manifest(bundle)["parts"]["documents/chunks.jsonl"]["produced_by"]
+        "numbers-in-words@2"
+        not in manifest(bundle)["parts"]["documents/chunks.jsonl"]["produced_by"]
     )
 
 
@@ -391,7 +392,9 @@ def test_the_manifest_records_ingestion_spend(bundle: Path, openai: OpenAI) -> N
     spend = manifest(bundle)["documents"]["spend"]
     by_purpose = {call["purpose"]: call for call in spend["calls"]}
     translations = read_jsonl(bundle / "documents" / "translations.jsonl")
-    embedded = sum(len(body["input"][0].split()) for body in openai.made("embeddings"))
+    embedded = sum(
+        len(text.split()) for body in openai.made("embeddings") for text in body["input"]
+    )
 
     assert by_purpose["translation"]["deployment"] == prose.TRANSLATION_DEPLOYMENT
     assert by_purpose["translation"]["calls"] == 2
@@ -407,7 +410,7 @@ def test_the_manifest_records_ingestion_spend(bundle: Path, openai: OpenAI) -> N
     assert spend["unpriced"] == []
 
     # Eight passages and seven summaries.
-    assert by_purpose["embedding"]["calls"] == 15
+    assert by_purpose["embedding"]["calls"] == 1
     assert by_purpose["embedding"]["input_tokens"] == embedded
     # 0.02 dollars a million tokens, as the rate table has it.
     assert by_purpose["embedding"]["rate"]["usd_per_million_input"] == 0.02
@@ -556,16 +559,15 @@ def test_ocr_junk_never_becomes_a_chunk(
     assert kept["id"] == "manual:scanned#0"
     assert kept["text"].startswith("Lamp replacement.")
     assert documents(bundle)["manual:scanned"]["chunks"] == 1
-    # Nothing readable at all: found by its title, and nothing quoted from it.
-    (title,) = chunks(bundle, "manual:plan")
-    assert title["text"] == "B1 mounting plan"
-    assert not any("~~~" in chunk["text"] for chunk in chunks(bundle))
-
+    assert chunks(bundle, "manual:plan") == []
+    assert "manual:plan" not in documents(bundle)
+    assert {"id": "manual:plan", "reason": "no readable passages"} in manifest(bundle)["documents"][
+        "skipped"
+    ]
     gated = manifest(bundle)["documents"]["unreadable_passages"]
     assert gated == {
         "dropped": 3,
         "by_document": {"manual:plan": 2, "manual:scanned": 1},
-        "indexed_by_title": ["manual:plan"],
     }
     assert (
         "readable-passage@1" in (manifest(bundle)["parts"]["documents/chunks.jsonl"]["produced_by"])
@@ -608,17 +610,18 @@ def test_pointing_build_at_another_embedder_embeds_everything_again_with_its_pro
     monkeypatch.setenv(models.EMBEDDING_BASE_URL_ENV, f"{openai.url}/v1")
     monkeypatch.setenv(models.EMBEDDING_API_KEY_ENV, "spark-key")
     monkeypatch.setenv(models.EMBEDDING_MODEL_ENV, GEMMA)
-    monkeypatch.setenv(models.EMBEDDING_DIMENSIONS_ENV, "512")
+    monkeypatch.setenv(models.EMBEDDING_DIMENSIONS_ENV, "4")
 
     # No vectors.jsonl to delete by hand: the old ones are another model's.
     assert build(venue_file, corpus_file, out) == 0
 
     vectors = read_jsonl(bundle / "documents" / "vectors.jsonl")
     sent = [body for deployment, op, body in openai.calls if deployment == GEMMA]
-    assert len(vectors) == before == len(sent)
+    assert len(vectors) == before == sum(len(body["input"]) for body in sent)
+    assert len(sent) == 1
     assert {v["deployment"] for v in vectors} == {GEMMA}
     assert all(body["input"][0].startswith("title: none | text: ") for body in sent)
-    assert {body["dimensions"] for body in sent} == {512}
+    assert {body["dimensions"] for body in sent} == {4}
     assert manifest(bundle)["documents"]["embedding"] == {
         "deployment": GEMMA,
         "model": GEMMA,
@@ -630,3 +633,123 @@ def test_pointing_build_at_another_embedder_embeds_everything_again_with_its_pro
     calls = len(openai.calls)
     assert build(venue_file, corpus_file, out) == 0
     assert len(openai.calls) == calls
+
+
+def test_resume_after_a_batch_failure_reuses_finished_work(
+    out: Path,
+    venue_file: Path,
+    corpus_file: Path,
+    openai: OpenAI,
+    site: Site,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from spatial_ingest import documents as pipeline
+
+    monkeypatch.setattr(pipeline, "BATCH_SIZE", 3)
+    embed = models.AzureOpenAI.embed_many
+
+    def interrupted(self: models.AzureOpenAI, texts: list[str]) -> list[models.Embedded]:
+        if openai.made("embeddings"):
+            raise models.ModelError("interrupted")
+        return embed(self, texts)
+
+    monkeypatch.setattr(models.AzureOpenAI, "embed_many", interrupted)
+    assert build(venue_file, corpus_file, out) == 1
+    assert not (out / DATE / "manifest.json").exists()
+    pending = out / DATE / "documents" / ".pending"
+    assert len(list(pending.glob("Vector-*.json"))) == 3
+    chats = openai.made("chat/completions")
+    requests = list(site.requests)
+    monkeypatch.setattr(models.AzureOpenAI, "embed_many", embed)
+    assert build(venue_file, corpus_file, out) == 0
+    # Only the source with no original is retried.
+    assert site.requests == [*requests, "/halls/gone.html"]
+    assert openai.made("chat/completions") == chats
+    sent = [text for call in openai.made("embeddings") for text in call["input"]]
+    assert len(sent) == len(set(sent))
+    assert len(sent) == len(read_jsonl(out / DATE / "documents" / "vectors.jsonl"))
+    assert not list(pending.glob("*.json"))
+
+
+def test_resizing_the_same_embedding_model_replaces_its_cache(
+    out: Path,
+    venue_file: Path,
+    corpus_file: Path,
+    openai: OpenAI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(models.EMBEDDING_BASE_URL_ENV, f"{openai.url}/v1")
+    monkeypatch.setenv(models.EMBEDDING_API_KEY_ENV, "spark-key")
+    monkeypatch.setenv(models.EMBEDDING_MODEL_ENV, GEMMA)
+    for size in (4, 3):
+        monkeypatch.setenv(models.EMBEDDING_DIMENSIONS_ENV, str(size))
+        assert build(venue_file, corpus_file, out) == 0
+        vectors = read_jsonl(out / DATE / "documents" / "vectors.jsonl")
+        assert {len(row["vector"]) for row in vectors} == {size}
+    calls = len(openai.calls)
+    monkeypatch.delenv(models.EMBEDDING_BASE_URL_ENV)
+    monkeypatch.delenv(models.EMBEDDING_DEPLOYMENT_ENV)
+    assert build(venue_file, corpus_file, out) == 0
+    assert len(openai.calls) == calls
+
+
+def test_a_room_mapping_never_falls_back_to_the_whole_building(bundle: Path) -> None:
+    from spatial_core.records import Space
+    from spatial_ingest.corpus import AnchorSpec
+    from spatial_ingest.documents import _Snapshot
+
+    spaces = [Space.model_validate(row) for row in read_jsonl(bundle / "osm/spaces.jsonl")]
+    target = next(s for s in spaces if s.id == "osm:way/1001")
+    assert target.label
+    spec = AnchorSpec(building="50.34", rooms=(target.label.value.upper(),))
+    anchors, reason = _Snapshot(spaces, [], []).resolve(spec)
+    assert reason is None
+    assert [a.id for a in anchors] == [target.id]
+    duplicate = target.model_copy(update={"id": "other"})
+    for changed in ([s for s in spaces if s != target], [*spaces, duplicate]):
+        anchors, reason = _Snapshot(changed, [], []).resolve(spec)
+        assert not anchors and reason and "no unique room" in reason
+
+
+def test_turning_off_the_prefix_only_changes_passage_vectors(
+    bundle: Path,
+    out: Path,
+    venue_file: Path,
+    corpus_file: Path,
+    openai: OpenAI,
+) -> None:
+    folder = bundle / "documents"
+    summaries = (folder / "summaries.jsonl").read_bytes()
+    chats = openai.made("chat/completions")
+    before = len(openai.made("embeddings"))
+    assert build(venue_file, corpus_file, out, "--no-summary-prefix") == 0
+    assert (folder / "summaries.jsonl").read_bytes() == summaries
+    assert openai.made("chat/completions") == chats
+    assert not manifest(bundle)["documents"]["summary_prefix"]
+    calls = openai.made("embeddings")[before:]
+    assert {text for body in calls for text in body["input"]} == {
+        c["title"] + "\n\n" + c["text"] for c in chunks(bundle)
+    }
+
+
+def test_only_public_pages_of_unmapped_buildings_get_a_secondary_site(bundle: Path) -> None:
+    from spatial_core import clearance
+    from spatial_core.records import DocumentKind, Edge, Space
+    from spatial_ingest.corpus import AnchorSpec
+    from spatial_ingest.documents import _Snapshot, page_anchors, public_page_sites
+
+    spaces = [Space.model_validate(row) for row in read_jsonl(bundle / "osm/spaces.jsonl")]
+    anchors, _ = _Snapshot(spaces, [], []).resolve(AnchorSpec(building="50.34"))
+    assert len(anchors) == 1
+    shell = next(s for s in spaces if s.id == anchors[0].id)
+    site = next(s for s in spaces if s.id == shell.parent_id)
+    sites = public_page_sites([site, shell], [])
+    assert sites == {shell.id: site.id}
+    both = page_anchors(DocumentKind.ACCESSIBILITY_PAGE, tuple(anchors), sites)
+    assert {a.id for a in both} == {site.id, shell.id}
+    assert page_anchors(DocumentKind.MANUAL, tuple(anchors), sites) == tuple(anchors)
+    assert shell.id not in public_page_sites(spaces, [])
+    restricted = shell.model_copy(update={"clearance": clearance.from_access("private")})
+    assert not public_page_sites([site, restricted], [])
+    edge = Edge.model_validate(read_jsonl(bundle / "osm/edges.jsonl")[0])
+    assert not public_page_sites([site, shell], [edge.model_copy(update={"to_id": shell.id})])

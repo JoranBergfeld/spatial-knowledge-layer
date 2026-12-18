@@ -1,4 +1,4 @@
-"""The plan: what the planning model says a question needs, checked in code before anything runs.
+"""The plan: the host-compiled steps for an intent, checked in code before anything runs.
 
 A plan names the question's shape, the mentions in it, the constraints between
 them from a closed vocabulary, and a flat ordered list of typed tool steps. A
@@ -13,6 +13,7 @@ The tools, and what each produces:
     resolve_asset        an asset mention          -> an asset (one, or the turn stops)
     assets_in_scope      a scope and types, both optional references,
                          and attribute filters                       -> assets
+    inspect              subjects or a filtered scope               -> properties
     aggregate            assets, and a scale level to count them by  -> groups
     retrieve_documents   anchors (a step's assets, its one asset, or its place)
                          and a query                                 -> passages
@@ -27,8 +28,8 @@ reads groups or passages, and nothing that resolves a mention reads assets, so a
 plan cannot say "take whichever came out on top and look inside it". A question
 like that is its own shape, step-dependent, and gets an abstention.
 
-A filter is an attribute by name and one of four tests: recorded, not-recorded,
-before a date, after a date. That is the whole vocabulary. There is no field for a
+An inventory filter tests recorded, not-recorded, before a date or after a date.
+Inspection also supports exact and numeric tests. There is no field for a
 free predicate, and an attribute's name is a name and nothing else, so text that
 compares or computes does not parse. Which names count is the venue's to say (its
 attribute catalogue, attributes.py), so that is checked with the other arguments,
@@ -77,6 +78,7 @@ ALTERNATIVES_CAP = 3
 
 
 class QuestionShape(StrEnum):
+    PROPERTIES = "properties"
     # "Where is X?": one place, and the places it lies within.
     PLACE_LOCATION = "place-location"
     # "What is installed in X?", "Where are the lights on floor 2?": the assets
@@ -123,6 +125,8 @@ class FollowUpTarget(StrEnum):
     EARLIER_TURN = "earlier-turn"
     # A candidate the pending clarification offered: "the second one".
     CANDIDATE = "candidate"
+    BUILDING = "building"
+    FLOOR = "floor"
 
 
 class ConstraintKind(StrEnum):
@@ -146,7 +150,7 @@ class Refers(_Model):
         # Checked here and not with ge=1, to keep number keywords out of the schema.
         if self.to is FollowUpTarget.CANDIDATE and (self.ordinal is None or self.ordinal < 1):
             raise ValueError("a candidate reference needs an ordinal, counted from 1")
-        if self.to is FollowUpTarget.EARLIER_TURN and self.ordinal is not None:
+        if self.to is not FollowUpTarget.CANDIDATE and self.ordinal is not None:
             raise ValueError("only a candidate reference takes an ordinal")
         return self
 
@@ -271,7 +275,7 @@ class RetrieveDocuments(_Step):
     """Search the documents anchored to what a step found: its assets, or its place."""
 
     # "asset" is the one a follow-up points at.
-    READS: ClassVar[dict[str, str]] = {"anchors": "assets|asset|places"}
+    READS: ClassVar[dict[str, str]] = {"anchors": "assets|asset|places|properties"}
 
     tool: Literal["retrieve_documents"]
     anchors: StepRef
@@ -326,6 +330,39 @@ class Nearest(_Step):
     to: StepRef | None = None
 
 
+class Predicate(_Model):
+    field: str = Field(min_length=1, max_length=100)
+    op: Literal["eq", "gt", "ge", "lt", "le", "recorded", "missing"]
+    value: str | None = Field(default=None, max_length=150)
+
+    @model_validator(mode="after")
+    def _operand(self) -> Predicate:
+        if (self.op in ("recorded", "missing")) != (self.value is None):
+            raise ValueError("only recorded and missing omit a value")
+        return self
+
+
+class CapacityCalculation(_Model):
+    operation: Literal["total", "fit", "trips"]
+    people: int | None = Field(default=None, ge=1, le=1_000_000, strict=True)
+
+
+class Inspect(_Step):
+    """Project the same fields for each subject, or search within a visible scope."""
+
+    tool: Literal["inspect"]
+    calculate: CapacityCalculation | None = None
+    subjects: list[StepRef] = Field(default=[], max_length=STEP_CAP)
+    scope: StepRef | None = None
+    assets: StepRef | None = None
+    fields: list[str] = Field(min_length=1, max_length=10)
+    where: list[Predicate] = Field(default=[], max_length=FILTER_CAP)
+    READS: ClassVar[dict[str, str]] = {"scope": "places", "assets": "assets|asset"}
+
+    def references(self) -> list[tuple[str, StepRef]]:
+        return super().references() + [("places", ref) for ref in self.subjects]
+
+
 class MaintenanceTasks(_Step):
     """The planned jobs on the types of a step's assets, and where else in the building they are."""
 
@@ -348,6 +385,7 @@ Step = (
     | PlacesMatching
     | Route
     | Nearest
+    | Inspect
     | MaintenanceTasks
 )
 # The steps that resolve a mention.
@@ -362,6 +400,7 @@ STEPS: dict[str, type[_Step]] = {
     "places_matching": PlacesMatching,
     "route": Route,
     "nearest": Nearest,
+    "inspect": Inspect,
     "maintenance_tasks": MaintenanceTasks,
 }
 

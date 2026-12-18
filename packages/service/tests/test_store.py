@@ -398,6 +398,27 @@ def test_the_venue_reads_the_served_snapshots_and_the_sourced_share_from_postgre
     assert inputs == []
 
 
+def test_the_index_preserves_an_explicitly_disabled_summary_prefix(
+    stores: tuple[str, str],
+) -> None:
+    owner_url, reader_url = stores
+    with psycopg.connect(owner_url, autocommit=True) as conn:
+        conn.execute(
+            "UPDATE control.snapshots SET manifest = "
+            "jsonb_set(manifest, '{documents,summary_prefix}', 'false') WHERE snapshot = %s",
+            (fixture.SNAPSHOT,),
+        )
+        try:
+            venue = PostgresStore(reader_url).venue(fixture.SNAPSHOT, Persona.VISITOR)
+            assert venue.index and not venue.index.summary_prefix
+        finally:
+            conn.execute(
+                "UPDATE control.snapshots SET manifest = manifest #- '{documents,summary_prefix}'"
+                " WHERE snapshot = %s",
+                (fixture.SNAPSHOT,),
+            )
+
+
 def test_a_manifest_without_the_share_gives_none_rather_than_a_guess(
     stores: tuple[str, str],
 ) -> None:

@@ -145,8 +145,9 @@ The snapshot's prose comes from a corpus: a published JSON file listing sources,
 with a URL, a language and what it is about. Text is never in the corpus. Build fetches
 it. KIT's is `packages/ingest/src/spatial_ingest/corpora/kit-campus-sued.json`: the 36
 lecture hall pages of KIT's Studium und Behinderung office, each keyed by the building
-number the page itself starts with. `--documents <file>` builds from another corpus. A
-venue with no corpus gets no documents and needs no model.
+number the page itself starts with. Eighteen entries also specify rooms.
+`--documents <file>` builds from another corpus. A venue with no corpus gets no
+documents and needs no model.
 
 It lists no manuals yet. I have not found manual links for the generated types that I
 would trust, so that half is built and tested but the real corpus is pages only. Add a
@@ -200,16 +201,27 @@ the Spark only sends it what is new. The manifest's `made_by` then lists both mo
 have everything written by one model, bump the prompt's version, which makes them all
 again.
 
+Build sends up to 32 distinct embedding inputs per request. Cache keys include the
+actual prompted text, deployment and requested dimensions. Changing dimensions under the
+same model invalidates old vectors. A build without an embedding configuration can reuse
+published vectors. Batch token totals are distributed across the inputs for accounting.
+
+Build saves fetched originals and completed translations, summaries and vectors as it
+goes. Rerun the same build after an interruption. The private `documents/.pending/`
+checkpoints are cleared after publication. An unreadable source has no searchable title
+or summary.
+
 | Rule | What it does |
 | -- | -- |
 | `anchor-building-by-ref@1` | A building number in the corpus is the building space whose sourced `ref` is that number. The anchor is flagged derived. No such building, no anchor. |
+| `anchor-rooms-in-building@1` | Optional `rooms` under a building must each match one room name or label in that building, ignoring case. Any missing or ambiguous room invalidates that anchor. |
+| `public-page-unmapped-building@1` | A public accessibility page anchored to one building by number also gets its parent site when the building has no access tag, clearance, mapped children or connected edges. The building anchor remains. Both anchors contribute to document clearance. This changes neither space visibility nor routing. Rebuild and reindex documents to pick up the secondary anchor. |
 | `text-from-source@1` | The text of an HTML page, a PDF or a plain text file. HTML keeps what a reader sees, one line per block element. Where the corpus names two markers, only what lies between them is read, which keeps navigation and footers out. |
 | `chunk-by-paragraph@1` | Whole paragraphs packed into passages of at most 1200 characters. A longer paragraph is cut at line ends, then sentence ends. |
 | `translate-to-english@1` | A passage that is not English is translated by the composition deployment. This is the prompt's version, not a rule: the words are in `models.py`, and the manifest records the deployment, the model and this version for every translated document. |
-| `readable-passage@1` | A passage where a quarter or more of the tokens are junk is dropped before it is translated, embedded or indexed. A token is fine as a word in one case pattern, a number with its unit or fraction, a code like "P-9050", an address or a dotted abbreviation. Stray symbols ("\|", "\_", "~-\~~~"), lone letters, mixed case ("weYD") and, in English only, a word with a letter pair English hardly has ("Ayenuuy", read off an upside-down page) are junk. Bullets and dashes count neither way, and a passage under eight tokens is always kept. A dropped passage leaves its neighbours' ids alone. A document left with no passage is indexed by its title alone, so it can still be found but nothing is quoted from it. |
-| `numbers-in-words@2` | In the English text, a clock time ("16:30" is "sixteen thirty", and both ends of "8:00-16:00"), a floor ordinal ("2nd floor" is "second floor", "floor 2" is "floor two") and a small standalone count up to twenty ("2 steps" is "two steps") are written out. A measured value with its unit stays as digits ("90 cm", "37.1 MHz", "5 minutes", "5 psi", "2 ft"), and so does a number that names something ("room 7", "channel 2", "10.11"). So does a fraction and the whole number in front of it ("5/8", "3⁄16", "6-1/4", "1 3⁄4", "4 ½"). |
+| `readable-passage@1` | A passage where a quarter or more of the tokens are junk is dropped before it is translated, embedded or indexed. A token is fine as a word in one case pattern, a number with its unit or fraction, a code like "P-9050", an address or a dotted abbreviation. Stray symbols ("\|", "\_", "~-\~~~"), lone letters, mixed case ("weYD") and, in English only, a word with a letter pair English hardly has ("Ayenuuy", read off an upside-down page) are junk. Bullets and dashes count neither way, and a passage under eight tokens is always kept. A dropped passage leaves its neighbours' ids alone. A document with no readable passage is skipped with its reason in the manifest. Source numbers are preserved. |
 | `date-from-last-change@1` | A page's document date is the day its own "letzte Änderung:" line says. No line, no date: the document is undated. Manuals are never dated. The day it was fetched is never its date. |
-| `document-clearance@2` | A document's clearance class is its strictest anchor's. A manual shared by several types takes the least restrictive of those types first. An anchor with no clearance of its own (an untagged building) limits nothing, so a page anchored only to untagged buildings is visitor. A handover record like that is staff instead: it's the venue's own paperwork and nobody said it's public, whereas a scraped page was public to begin with. So KIT's 36 lecture hall pages still reach visitors. It lives in `packages/core`, with the other clearance rules. |
+| `document-clearance@2` | A document's clearance class is its strictest anchor's. A manual shared by several types takes the least restrictive of those types first. An anchor with no clearance of its own (an untagged building) limits nothing, so a page anchored only to untagged buildings is visitor. A handover record like that is staff instead: it's the venue's own paperwork and nobody said it's public, whereas a scraped page was public to begin with. KIT pages anchored to restricted rooms inherit that restriction. It lives in `packages/core`, with the other clearance rules. |
 
 Fetching an original is also its link check: the source answered or it did not, and the
 manifest and every chunk record `online` or `offline` with the day build asked. A source
@@ -227,15 +239,23 @@ off third-party trackers. The first KIT build (2026-10-24) cost $0.04 all in.
 Every document gets one summary of at most 60 words, written by the composition
 deployment from the document's own English passages and its title. This is SAC,
 summary-augmented chunking, from the retrieval research (decision ticket 43 on the map).
-A summary does two things:
+By default each passage embedding uses its title, document summary and passage text.
+Only the passage is evidence. The index also retains summary rows for paired benchmark
+runs. Live retrieval filters them out before ranking.
 
-- It goes in front of each of its document's passages when the passage is embedded:
-  title, summary, passage. The passage's text does not change. Only the vector knows.
-- It goes in the index as a chunk of its own with `role: summary`, carrying its
-  document's anchors and clearance class. Passages have `role: passage`.
+To test the prefix independently, build with `--no-summary-prefix`. Summaries are still
+produced for every readable document. To compare the former second fusion stage, run the
+bench with `--compare-summaries`. For the cached KIT corpus, run the following against a
+disposable pgvector database named by `SPATIAL_TEST_DATABASE_URL`.
 
-A summary is never evidence. It is there to find passages with. It is not quoted, not
-cited, not checked for entailment and not shown. Retrieval hands back passages only.
+```sh
+uv run --with fastembed python scripts/compare_retrieval.py bundles/2026-11-21
+```
+
+This small diagnostic re-embeds the same passages with MiniLM and compares passage hits
+against 19 supporting spans and six unrelated questions. It uses campus-wide scope and
+the bundle’s original anchors. It does not evaluate answer generation or calibrate the
+deployed embedding model.
 
 Summaries are built one clearance class at a time, lowest first, and a summary only ever
 reads passages of one document, which all share a class. The summariser refuses anything
@@ -282,22 +302,10 @@ index is a table in the same database, `search."spatial-kit-campus-sued-20260915
 a `vector` column of the size the manifest records (512 for embeddinggemma, 1536 for
 `text-embedding-3-small`) and an English `tsvector` of title and text. Load checks
 pgvector is there and fails the snapshot if not. It grants the table to `spatial_reader`
-itself, since the database sets no default privileges. The environment can send the
-index elsewhere:
-
-```
-AZURE_SEARCH_ENDPOINT   the Azure AI Search service, which wins over everything else
-AZURE_SEARCH_API_KEY    an admin key, since load creates and drops indexes
-SPATIAL_SEARCH_DIR      instead of those two: a directory, one JSON file per index
-```
-
-So a shell with the bench's `.env` sourced loads into the bench's Azure Search, not
-Postgres. Unset `AZURE_SEARCH_ENDPOINT` first. Load logs which one it wrote to.
-
-The directory is a stand-in for tests and laptops. Both real indexes are hybrid:
-keywords over text and title, the embedding, and the anchor ids by kind, the flattened
-ancestor ids, the clearance class and the role (passage or summary) all filterable. Load
-makes no model call. The summaries and the vectors are the bundle's.
+itself, since the database sets no default privileges. Load uses the vectors already
+stored in the bundle. Set `SPATIAL_SEARCH_DIR` for the file-backed test index. Otherwise
+load and serve use PostgreSQL with pgvector. Existing deployments switching indexes must
+reload their bundles into Postgres before serving them.
 
 `ingest load --gold gold.json` also asks a question set of the new snapshot and prints
 how it went. That never fails a load. See "On a freshly loaded snapshot".
@@ -414,26 +422,13 @@ Things that are rough or just not done yet:
   too.
 - A door node shared by spaces on different levels joins them. The door's `level` is not
   checked against theirs.
-- KIT's pages anchor to buildings only. The hall inside the building is not matched to a
-  room: only about a third of the hall names match an OSM room name.
+- KIT pages without verified room mappings still use the building. A room can match
+  those pages even if they concern another hall.
 - A document's title is the corpus's and stays in the original language.
-- `numbers-in-words` works off lists of units and label words. A unit that is missing
-  gets its number written out. "in" for inches is missing on purpose, since "2 in the
-  lobby" is a count. It also leaves a count alone when the sentence before it ended in a
-  full stop ("Mind the stairs. 2 of them are loose"), since that looks like an
-  abbreviation.
-- If a model call fails midway, the build stops and the translations and summaries it
-  already paid for are not kept. The corpus is 36 short pages, so I have not bothered.
-- The summary prompt is mine, adapted from the prototype's. The +8 points of recall were
-  measured with a local 7B model on another building's handover, not with this prompt,
-  this model or this corpus. Nothing here measures it again.
 - The 60 words are asked for, not enforced. The long-document window is counted in
   characters because build has no tokenizer.
-- Changing the summary prompt version re-embeds every passage, since the summary is in
-  front of it.
+- A changed summary causes its prefixed passages to be embedded again.
 - An index loaded before summaries existed has no `role` field. Load the snapshot again.
-- The Azure AI Search client is only tested against a stand-in on localhost. The bench
-  ran on it, the site never will: its indexes are in Postgres now.
 - The Postgres keyword half is `ts_rank` over English stems, ORed. That is not BM25: it
   does not know a rare word from a common one. The vector half is exact cosine after the
   filter, with no ANN index, which is fine for a few thousand chunks and would not be
@@ -483,13 +478,17 @@ SPATIAL_COMPOSITION_DEPLOYMENT   the deployment that composes: a different one o
 SPATIAL_LLM_TIMEOUT_SECONDS      optional, 30 by default
 SPATIAL_TREE_NODE_CAP            optional, 300 by default: how much of the tree the planner sees
 OTEL_EXPORTER_OTLP_ENDPOINT      optional; where metrics are pushed. Unset, none are
-AZURE_SEARCH_ENDPOINT            optional: the Azure AI Search service, with AZURE_SEARCH_API_KEY
-SPATIAL_SEARCH_DIR               optional, instead of those two: the stand-in index directory
-SPATIAL_SEMANTIC_RANKER          optional: "on" reranks passages with Azure's semantic ranker. Off by default
+SPATIAL_SEARCH_DIR               optional local index directory for tests
+SPATIAL_MIN_COSINE               optional vector cutoff override in [-1, 1] for all snapshots
+SPATIAL_KEYWORD_ONLY             set to on to skip query embeddings
 SPATIAL_EVAL_SNAPSHOT            optional: the file an evaluation run wrote its eval snapshot to
 SPATIAL_SERVICE_HOST             optional, 127.0.0.1 by default (0.0.0.0 in the image)
 SPATIAL_SERVICE_PORT             optional, 8000 by default
 ```
+
+When `SPATIAL_LLM_BASE_URL` is set, the service requests temperature zero for planning,
+recovery and composition. This reduces sampling variation without guaranteeing identical
+answers. Azure deployments keep their provider defaults.
 
 With no search index named, the service searches the `search` tables in its own
 database, through the same reader login.
@@ -605,42 +604,94 @@ the set to those four.
   seconds between pushes by default. `OTEL_SERVICE_NAME` overrides `spatial-service`.
 - With no endpoint the OTel SDK is never loaded and recording does nothing.
 
-A turn is three stages, plus a fourth only when the plan cannot run. A turn makes at
-most three model calls however many steps run (plan, recover, compose), and the host
-enforces that cap rather than trusting the flow to keep it:
+The host caps a turn at three model calls. Most structured questions need one.
 
-- **Plan.** The planning deployment returns a plan
-  (`packages/service/src/spatial_service/plan.py`): the question's shape, the place and
-  asset-type mentions in it, `within` constraints between places, and a flat ordered
-  list of typed tool steps. A step may work within the ids an earlier step produced. The
-  plan is checked in code before any tool runs (`plan_check.py`). Persona and snapshot
-  are not arguments a plan can carry: the host binds them. The planner is shown the
-  collapsed tree (below), not the venue.
-- **Execute.** The steps run in order with no model call between them. Every tool only
-  ever sees the persona's visible set in that snapshot. `resolve_place` tries an exact
-  label, then a building and room number parsed the way `room-label@1` builds labels
-  ("50.34 room 107", "50.34/107", "room 107 in 50.34"), then a number alone, then the
-  words of a name. Spaces without a label are never answers. The asset tools are below.
-- **Recover.** Only on a typed trigger
-  (`packages/service/src/spatial_service/recovery.py`), the planning deployment is
-  handed its plan back with the trigger and its reasons, and writes a second. That one
-  is checked and run exactly like the first. There is no third: a second trigger ends
-  the turn in the clarification still pending, if one is, and otherwise in a
-  `plan-rejected` abstention.
-- **Compose.** The composing deployment is told the facts by reference (`{f1}`, `{f2}`)
-  with their kinds, never their labels, names, numbers or ids. It returns segments that
-  cite them; the host fills each placeholder from its fact (`compose.py` builds the
-  facts, `grounding.py` checks and fills the draft). Output with a digit anywhere
-  outside a placeholder is rejected whole, and so is an answer that leaves out a fact it
-  has to name.
+- **Resolve names.** The host looks up visible room labels, building numbers, hall names
+  and guide titles. It preserves leading zeros in spoken digits such as "room oh one
+  two". A missing hall can trigger a clarification before search.
+- **Extract intent.** Clear location and guide requests skip the planning model. When
+  the host has a possible guide subject but the wording is unclear, the model gets only
+  the question, that subject and up to twelve field names from visible guide passages.
+  Field values stay out of planning. The model can select the guide, decline an
+  unsupported request or defer to the general planner. The host supplies the place and
+  search query. The general planner sees the visible tree, attributes and conversation
+  context. It chooses one operation under `request` in `requests.py`. Each operation has
+  its own operands. A route takes an origin and ordered destinations, for example. A
+  named comparison and a filtered place search use separate formats. For group fit,
+  combined capacity or lift loads the model names places and their relationship. The
+  host converts both formats to an `Intent` in `intent.py`.
+- **Compile and execute.** The host chooses the tools and order, assigns ids and
+  references, validates the entire plan, then runs it against the bound persona and
+  snapshot. The compiler rejects broad inventory plans when a specific count or category
+  request would lose its subject. For example, an unfiltered building inventory cannot
+  answer "How many fire extinguishers are installed?" The trace retains the compiled
+  plan. A warranty coverage question misclassified as a maintenance schedule is declined
+  before staff access is checked.
+- **Recover once.** The compiler accepts an independent field lookup with an irrelevant
+  calculation attached. It keeps the original scope, requested fields and constraints. A
+  repeated building test already enforced by the same scope is redundant. A conflicting
+  test still fails. By default, only unknown output fields can trigger a repair. The
+  host keeps the original subjects, valid fields and filters. It skips execution of an
+  unchanged failed plan. An empty retrieval ends the turn immediately. When both the
+  guide decision and the general planner ran, the host skips recovery to reserve the
+  remaining call for composition.
+- **Answer.** The host renders structured facts with English templates in `render.py`.
+  Only document questions call the composer. It receives the question and retrieved
+  passages. The host verifies citations and copied quantities before returning claims.
 
-The triggers, and nothing else, buy a recovery call:
+Resolve a building before a room inside it. Explicit tier words distinguish building
+numbers from room numbers. If all matches for the final location have the same label and
+parent, the host can answer the shared location without carrying an ambiguous place into
+the next turn. Asset lookup and routing still require a unique match. The host declines
+a route that only goes zero metres back to the same space. It also rejects inventory
+plans for guide questions, passwords and durations. For example, a count of missing
+warranty start dates cannot establish how long a warranty lasts.
+
+When the planner has no selected equipment or pending asset choice, the model's request
+format omits references to individual assets. A correction can reuse the previous room's
+building and a party-size change can reuse a selected room. Both resolve against the
+current persona's visible spaces. Explicit building numbers in a route must match its
+endpoints. A recognized request for live readings, room bookings or changes to equipment
+gets an explanation of the service's limits.
+
+The host checks for missing operands on explicit comparisons and adds named, visible
+fields to an inspection when it can do so unambiguously. A guide lookup with a verified
+title can restrict field selection to that entry even when other halls in the same
+building have similar labels. When the original catalogue cannot resolve a name, a
+translated guide heading can supply an alias. It must come from the same visible page,
+start with the same building number and contain no field separator. A complete name wins
+over shorter matches only when every other match shares a strict subset of its terms.
+These checks cover specific patterns and do not establish semantic completeness for
+arbitrary questions.
+
+When someone asks how to get to a room or hall without a starting point, the host can
+give its location or ask which room they mean if the map has no default origin. A
+request for a path between places goes to the route planner. A question about barriers
+at a named venue can use the accessibility guide.
+
+For attendance changes, a single unscoped hall name can refer to the current selection
+when it resolves uniquely to the same visible space ID. The host checks this before
+compiling either attempt. Ambiguous names, different halls and comparisons cannot
+replace the selection.
+
+`SPATIAL_TARGETED_RECOVERY_ONLY` defaults to `on` in the service and `bench run`. When a
+place lookup has one unknown output field, the host maps `floor`, `level`,
+`floor_numbers` and `level_numbers` to a visible `levels` field. For explicit room
+subjects it also accepts `floors` and `storeys`. A building's storey count is a separate
+property. For other unknown output fields, the model can propose equivalent visible
+names or decline. The host rejects replacements that merge distinct fields.
+
+Set `SPATIAL_TARGETED_RECOVERY_ONLY=off` to allow a general retry when targeted repair
+does not apply. Both modes allow at most one repair. A skipped retry leaves one plan in
+the trace and `recovery=not-needed`. Count calls with purpose `recovery` to measure
+model use. Local repairs make no such call.
+
+The following triggers permit a general retry when enabled.
 
 | Trigger | When |
 | -- | -- |
 | `plan-invalid` | The plan does not parse, or breaks a rule: the step cap, a repeated id, a step feeding nothing. |
 | `unbound-reference` | A reference binds to nothing: a step resolving a mention the plan lacks, or reading a step that is not earlier or whose output it cannot take. It wins over `plan-invalid`, since a dangling reference breaks other rules in its wake. |
-| `empty-retrieval` | Document retrieval returned nothing. It never says why: no document there, none within clearance, or nothing to anchor to. |
 | `malformed-arguments` | A tool rejected its arguments, such as a mention with nothing to look up once normalised, or a scale level the snapshot has no tier for. |
 
 Outcomes that are answers never buy a call: no visible place or asset type matching
@@ -689,11 +740,8 @@ already cut to the visible set, so a hidden asset is not filtered out of a resul
 was never in it. Nothing counts what was left out, so no answer can mention it. Ask the
 same question as visitor and as maintenance and the numbers differ, that is all.
 
-A count is never one number over sourced and generated assets. Every tally keeps the two
-apart, and there is no fact for their sum, so the composing model has nothing to print
-it from. A generated count fills in as "3 generated" and a sourced one beside it as "1
-sourced". The host writes those words, not the model. An answer that names one half of a
-split count without the other is rejected.
+The host reports generated and sourced counts separately, for example “3 generated” and
+“1 sourced”. A split count must include both parts.
 
 A count also says what it counts, and the host says that too. Where a segment does not
 name the type itself, the type's name goes in after the number, with its citation:
@@ -724,6 +772,53 @@ A question that needs one step's result to choose the next ("what is in the room
 the most lights") is its own shape, `step-dependent`, and gets an abstention. The plan
 schema could not run it anyway: nothing reads what `aggregate` produces.
 
+### Space and asset properties
+
+The planner can ask for `properties` on named spaces, a set of spaces within a scope, an
+asset type or a previously resolved asset. It sees separate catalogues for visible space
+and equipment fields. The host resolves the subjects and executes one `inspect` step. A
+comparison keeps the same fields for every subject. Where the source supports it, the
+answer also identifies shared levels and the highest listed capacity, including ties. An
+equipment question can read the built-in service history and due date fields even when
+the snapshot has no readings. In that case the answer says the information is missing.
+Searches can only filter on fields present in the visible catalogue.
+
+For a question explicitly comparing a map and a guide, the planner selects one place and
+its map fields. The host supplies the original question as the guide query. Ordinary map
+requests have no query field. A recovery cannot drop comparison subjects or remove scope
+and filters. Structured values keep their record citations and the writer selects
+evidence from the retrieved passages. The two sources remain separate in the answer.
+
+Capacity questions support a combined total, a fit check for each alternative, and a
+minimum number of trips based on one recorded capacity. The host reads a single
+headcount from the question, checks the recorded capacities and calculates the result.
+Missing capacity never contributes a zero to a sum. The quantity recognizer handles
+digits and English number words through twelve. It does not evaluate arbitrary
+expressions.
+
+When exactly one alternative fits, the next turn can refer back to that place. For a
+single room with a capacity but no group size, a fit request asks how many people are
+coming. This clarification has no list of candidates. A short numerical reply supplies
+the missing input. The optional `party` in client-held state carries only a headcount or
+a pending request for one. A failed turn preserves it. A new place selection clears it
+unless that selection also establishes a group. A single explicit cancellation or
+addition can update it for the selected room. Counts are user inputs. The host rechecks
+place visibility and reads the capacity from the snapshot on each turn.
+
+The planner uses `@selected` for the previous selection and `@floor` or `@building` for
+its visible ancestors. Numbered references such as `@2` use the ordered list from an
+outstanding clarification. The host checks the selection and the list independently. A
+clarification can also request a starting point, arrival time or group size. The next
+planner call receives the missing input in `awaiting`.
+
+For example, a planner can list toilets on level 1 by asking for `ref` and `wheelchair`
+with two `where` tests, `amenity eq toilets` and `levels eq 1`. A search checks all its
+conditions on the same record. Level equality checks each recorded level. Numeric
+inequalities accept plain numbers only. A missing value passes only a `missing` test.
+Each row cites its own record and the provenance of each value. The answer lists up to
+12 matching records and says how many more matched. Space searches cover labelled,
+visible places.
+
 ### Attribute filters and service due
 
 `assets_in_scope` takes up to three filters. A filter is an attribute and one of four
@@ -739,14 +834,16 @@ There is no free predicate. A filter has three fields and the step has no other 
 put one, an attribute's name has to look like a name, and anything else does not parse.
 That is a `plan-invalid` trigger.
 
-Which attributes exist is the attribute catalogue's to say: per asset type, the
-attributes at least one asset carries. Nothing declares it. The service reads it off the
-assets, cut to what the persona can see, and the planner is shown the names under
-`venue.attributes`. A filter on anything else is a `malformed-arguments` trigger that
-lists the names, checked before any step runs. An attribute only hidden assets carry is
-not in a visitor's catalogue, so it is rejected in the same words as one that does not
-exist. `before` and `after` on an attribute that is not a date are rejected the same
-way.
+The filter catalogue contains attributes carried by at least one visible asset per type.
+The planner also sees visible type specifications under `venue.attributes`, including
+manufacturer, model, parts and labor warranty periods and expected life. An inspection
+of one type can cite those specifications once when no individual asset in the result
+carries a requested value and the type has all the requested fields. Generated
+specifications are labelled. Type defaults do not count as individual observations for
+filters. A filter outside the catalogue is a `malformed-arguments` trigger that lists
+the names, checked before any step runs. An attribute only hidden assets carry is not in
+a visitor's catalogue, so it is rejected in the same words as one that does not exist.
+`before` and `after` on an attribute that is not a date are rejected the same way.
 
 Two attributes are not stored on any asset and are in the catalogue anyway:
 
@@ -891,9 +988,11 @@ resolve_asset -> maintenance_tasks                                            as
 **The answer is a table.** Jobs hang off a type, so the jobs are the ones on the types
 asked about, or on the types the scope holds when the question names none. They go back
 in `maintenance.tasks` on the turn, one row per job record, values as recorded (the
-Clinic's step rows and its "n/a" included), at most 30. The composer only writes the
-lead-in: how many of the assets are there, how many planned jobs each type has, and
-which types have none. It never sees the jobs.
+Clinic's step rows and its "n/a" included), at most 30. The host writes the lead-in: how
+many of the assets are there, how many planned jobs each type has, and which types have
+none. For interval questions the lead-in also includes the task name, frequency and unit
+with the type citation. Generated schedules are labelled explicitly. A planned interval
+establishes neither a past service date nor a live work order.
 
 **Nearby.** Whoever services the lights in one room probably does the rest of the
 building while they're there. So when the scope is below building tier, the other
@@ -969,7 +1068,7 @@ Rough or not done yet on the asset side:
 
 - Asset types match on the words of their name, with a trailing "s" folded off. "AC
   units" finds "AC Unit Type 1". "Air conditioners" finds nothing, and neither does any
-  synonym. The planner is not shown the type names either.
+  synonym. The planner receives up to 40 visible type names as hints.
 - A space with no label cannot be named, so it cannot win "which has the most". Its
   count is in the trace and the answer gets one row for everything in unlabelled spaces.
 - An answer spells out twelve rows and counts the rest.
@@ -985,16 +1084,15 @@ Rough or not done yet on the asset side:
   a follow-up to stay filtered. Code does not apply them by itself, and no real model
   has been asked to yet.
 - There is no test for a value ("made by X"), only for presence and for dates.
-- Clarifications, abstentions and coverage gaps are worded by the host, not composed.
-- The plan schema is a plain union of step types, because strict structured output
-  refuses `oneOf`. Whether the real deployment takes it has not been tried.
+- The host renders structured answers in English. Document prose still depends on the
+  configured model.
 
 ### Documents in an answer
 
 Two more shapes, one more tool. `asset-document` is "what does the manual say about
 servicing the unit in this room". `place-document` is "what does the Audimax's page say
 about access". Both end in `retrieve_documents`, which takes anchors from an earlier
-step and a query the planner wrote:
+step and either the original guide question or a query from the planner.
 
 ```
 resolve_place -> resolve_asset_type -> assets_in_scope -> retrieve_documents   asset-document
@@ -1016,13 +1114,9 @@ The anchors are ids the persona can see, and nothing else:
 | one asset | that asset and its type |
 | a place | the place and every visible space under it, the visible assets under it, and their types. Plus the spaces above it, up to and including its building |
 
-The bit going up is because of KIT. Its page for the Audimax is anchored to the
-building, 30.95, and "Audimax" resolves to the hall inside it, so asking whether the
-Audimax is step-free found nothing. Now a room gets its floor's and its building's
-documents too. It stops at the building, so the campus's pages stay out of every room
-question, and it's the spaces only: the building's page, not the manual of every light
-on the other floors. It does widen the net for every room question in a building with
-pages. Ranking has to sort that out, and I haven't measured whether it does.
+A room inherits documents attached to its floor and building. A document tied to a
+specific hall can be reached from that hall or a scope containing it. Rooms in the same
+building do not inherit one another’s documents.
 
 The filter the index gets is: clearance class within the persona's, and at least one of
 the chunk's anchors among those ids. The spec used to word it as three clauses
@@ -1049,23 +1143,32 @@ server answers at the model's native size, and the service cuts the vector to th
 snapshot's size and normalises it again, which is the same vector a Matryoshka cut on
 the server would give. The filter runs in the index before anything is ranked, so a
 document the persona may not read cannot take a slot and shorten the answer. The host
-checks every hit against the same filter anyway. The semantic ranker is a switch
-(`SPATIAL_SEMANTIC_RANKER`), off by default. The stand-in index has no ranker, so there
-the switch changes nothing but the trace.
+checks every hit against the same filter. Only passages participate in live ranking.
+Vector candidates must reach the snapshot’s cosine cutoff before fusion. Keyword matches
+remain eligible independently. Summary-only matches cannot pull in unranked passages.
 
-Summaries are searched too and never returned. A summary that matches counts for its
-document: each of that document's passages gets the summary's rank added to its own. If
-none of them was among the candidates, they are fetched. Then every summary is dropped,
-before anything leaves the tool. No summary text reaches a model, an answer, a citation
-or the trace. The trace says `via_summary` on a passage whose summary outranked it, and
-that is all.
+The service and benchmark use **0.60** for `google/embeddinggemma-2` at 512 dimensions
+with summary-prefixed passages. Older Gemma snapshots predate the optional prefix and
+use it too. Other configurations retain 0.25. Leave `SPATIAL_MIN_COSINE` unset for these
+defaults. Setting it overrides both, including for previously served snapshots. The
+trace records the effective cutoff for hybrid retrieval.
 
-Facts and passages go to composition as two lists and are never scored against each
-other. The composer gets a passage's kind, title and text under a ref (`p1`, `p2`). It
-does not get its id, link or date. A passage ref goes in a segment's `cites`, never in
-braces, so nothing of a passage is filled in and a number still only comes from a fact.
-The digit rule holds for document segments as well, quoted or not, except that there it
-drops the one segment (below).
+We chose 0.60 for this Gemma configuration. On the KIT retrieval sample, it retained all
+19 supporting passages in the top five and left three of six unrelated queries with
+keyword matches. Raising it to 0.62 gave the same results with less margin for weaker
+matches. Paired end-to-end evaluations showed no consistent benefit from lowering it to
+0.25. Assess answer relevance separately from passage similarity.
+
+For accessibility guides with a heading and labelled lines, the composer selects field
+IDs by matching the requested place and the meaning of the field values. An explicit
+negative or qualified statement can answer a question. A matching topic alone cannot.
+The host copies each selected line and its heading verbatim from the same passage. The
+writer may give a field ID alone or prefix it with its exact heading. Unknown or
+mismatched IDs invalidate the draft. An empty selection means the writer found no
+answer. For other documents the composer sees the question and each passage’s ref, kind,
+title and text, and writes claims with passage refs such as `p1`. Both paths use the
+same provenance checks and website entailment review. The host writes the introduction
+separately.
 
 What the host checks of a document segment, and drops the segment for, alone, with a
 note in the trace's `dropped_segments`:
@@ -1080,29 +1183,24 @@ note in the trace's `dropped_segments`:
 - it says what the documents don't say ("the documents do not say anything about X").
   Nothing entails an absence. That one is a short list of wordings, not a parser, so a
   new way of saying it will get through until someone adds it.
-- it writes a digit. That's the model copying a passage's numbers ("pH 700 Benchtop
-  Meter"). It used to reject the whole answer, facts and all, which turned decent
-  answers into abstentions. A digit in a fact segment still does.
+- a number occurs outside a verified quotation or an exact excerpt of a cited passage. A
+  partial measurement such as “9” from “90 cm” fails.
 
-If no segment citing a passage is left, the turn is an abstention, `ungrounded`. One
-gap: a fact the answer has to name counts as named even when the segment naming it was
-dropped, same as before. So an answer can lose its total that way. Hasn't bitten yet,
-and the prompt now tells the model to keep the facts in segments of their own. Whether
-the passage backs what a segment says is not checked here. That is entailment, the
-backend's half. Each segment therefore carries `passages`: every passage it cites with
-its full ingested English text, the spans it quoted, and how to cite it.
+The host checks required facts and paired counts on the surviving structured sentences.
+A dropped segment cannot satisfy them. If no passage claim survives, the turn abstains
+with `ungrounded`. The website backend separately checks entailment. Each segment
+carries the full English text of its cited passages and the spans copied from them.
 
 - A translated passage is quoted in translation. `translated` and `language` say so and
   `url` is the original's.
 - A source that was offline at build has `url: null`, with `link_status` and
   `link_checked_on` giving the day build looked.
-- The document's date is in the trace (`trace.documents.retrieved`), next to what was
-  searched: the query, the index, how many ids the filter named, whether the semantic
-  ranker was on.
+- The trace records the query, index, filter sizes, document date and similarity
+  information.
 
-Retrieval that returns nothing is a trigger, `empty-retrieval`, and buys the one
-recovery call. A second time, the turn abstains with `no-document`. A document beyond
-clearance and a document that does not exist end the same way.
+An empty retrieval ends the turn immediately with `no-document`. The trigger stays in
+the trace. There is no second query that could widen the scope or reveal why nothing
+matched.
 
 A turn also reports `embedding_calls`: the deployment and tokens of each query
 embedding, apart from `llm_calls`. It is paid for, but it is not one of the three model
@@ -1110,25 +1208,23 @@ calls.
 
 Rough edges:
 
-- The Azure query client has never met Azure. Its request is from the REST reference and
-  the tests only pin what it sends. The semantic configuration is new on the index, so
-  an index created before this needs a reload before the ranker can be switched on.
-- For a place high in the tree the filter names every visible space and asset under it.
-  That is a long request for a whole campus. Not measured.
-- A quote cannot hold a digit, because nothing a model writes can. "Ramp 90 cm wide" can
-  be paraphrased around and not quoted.
-- The quote check is exact. A model that tidies a comma loses the segment.
-- Only double quotes count as quoting. Single quotes are not checked.
-- An empty retrieval says nothing of why, so a second plan can only guess. It mostly
-  costs a planning call and ends in `no-document`.
-- How a summary's rank is folded in is my own guess at RRF over two rankings. Not
-  measured.
+- Campus-wide filters can name many space and asset ids.
+- The cutoff applies to vector candidates only. A shared keyword can still return an
+  unrelated passage. Test both supported and unrelated questions before tuning it.
+- Exact quotations allow whitespace differences. Punctuation changes can lose a segment.
+  Only straight and curly double quotes mark quotations.
 - The real corpus has no manuals yet, so `asset-document` only finds anything on the
   mini campus fixture.
-- Whether the composing model quotes cleanly, or the planner writes a useful query, is
-  untested. Every test stubs both.
+- The automated suite uses scripted models. Evaluate writer relevance, abstention and
+  website entailment with the serving models before release.
 
 ### Follow-ups
+
+The host resolves phrases such as "the final option" against the order of the visible
+choices. A building number can narrow a choice. If a guide question ended without
+resolving a place, the next facility question can reuse the previous question's explicit
+hall name. The host must find a unique match in the current persona's visible guides. A
+newly named guide takes precedence.
 
 The service keeps nothing between turns. The state comes in with the request and the new
 one goes back out. It holds:
@@ -1137,6 +1233,7 @@ one goes back out. It holds:
 | -- | -- |
 | `questions` | The text of earlier questions, oldest first, the last three. Composed answers are not carried. |
 | `place` | The last place a turn resolved: the one located, the scope looked under, or the one space that came out on top of a count. |
+| `guide` | Optional title of the single guide cited in a place answer. Rechecked against visible titles in the current place before reuse. A new place clears it. |
 | `asset_types` | The asset types the last asset question asked for. |
 | `assets` | The assets the last containment answer rested on, if there were six or fewer. An answer over more leaves none: nobody can point at one of forty. |
 | `since` | For each of those three, the turn that set it. |
@@ -1147,8 +1244,12 @@ one goes back out. It holds:
 A turn that resolves nothing for a slot leaves it alone. So a third question can reach
 back past the second, and the trace says which turn it reached.
 
-A follow-up reference is a mention the planner marks with `refers`. The model says where
-it points and what kind of thing is meant. Code finds what:
+The host can resolve "the last one" or "the one in 30.10" against the visible choices of
+a pending place clarification. A building number must select exactly one candidate. For
+guide follow-ups such as "And the lift hours?", the cited title can supply the subject
+even when the previous question omitted the hall. An explicit new hall takes precedence.
+Both the host and the planning model use `refers` for references, which the executor
+resolves.
 
 | The words | In the plan | Resolves to |
 | -- | -- | -- |
@@ -1177,10 +1278,9 @@ Rough here:
 
 - An asset can only be reached by pointing back at it. "Where is Light Fixture B1 10" is
   a rejected plan.
-- The planner has to work out the ordinal for "the one in 30.10" from the candidate
-  labels. The old way, copying the label into a mention, still runs for places.
 - "Those", meaning several assets at once, has no tool to feed. It asks which one.
-- Whether the planning model writes `refers` reliably is untested. Every test stubs it.
+- Without prior context the host ignores invented references on literal names in the
+  question. Test real follow-ups separately with the serving model.
 
 ## The test bench
 
@@ -1289,14 +1389,14 @@ up to retrieval, so gold marks it `or_no_document`: an answer from something els
 `no-document` abstention both count. Routes and proximity have no questions and are
 listed as unmeasured. Follow-ups have none either.
 
-`bench check` calls no model. The planner writes the plan a question's slots spell out
-and the composer names what it is told to, so the tools, the clearance filter and the
-host's checks are all real and the run is free. It loads the bundle into throwaway
-databases (it needs a Postgres login that may create them, never the layer's own) and
-runs three things:
+`bench check` uses scripted intents from the question slots and a scripted passage
+composer. It exercises the intent compiler, tools, renderer and clearance checks in
+throwaway Postgres databases. Its login must be able to create databases. It runs three
+checks. runs three things:
 
-- **Tool correctness.** Every turn against gold, by exact match on turn kind, ids and
-  counts. Retrieved documents must all be ones gold says the persona may get.
+- **Tool correctness.** Compare turn kind, ids and counts to gold. For a location, also
+  check the delivered sentence and the cited containment path against gold. Retrieved
+  documents must be within the persona’s reach.
 - **Input leak check.** Nothing sent to the planner, the composer, the embedding
   deployment or the index filter holds an id outside the persona's visible set. It also
   looks for names only hidden things carry, and attributes only hidden assets carry. No
@@ -1332,10 +1432,8 @@ Rough here:
 - The scripted run on the real workbook passes all three, with 154 questions. That was
   without documents. With the fixture's documents it passes too. Nobody has run it on
   the real corpus.
-- The counterfactual check is only as good as the stand-in index. That one scores
-  keywords over the filtered passages. Azure scores BM25 over the whole index,
-  restricted documents included, so a restricted document can move a visitor's ranking
-  there without ever being returned. Not measured, and this check cannot see it.
+- The file-backed index used by counterfactual tests has different keyword scoring from
+  Postgres. Test retrieval changes with pgvector too.
 - Gold only asks with words that name one thing: a label nothing else shares, a building
   and room number, a type's full name. Loose wording is for the hand-written questions.
 - An attribute named like an OSM tag (`fire_extinguisher:type`) can be filtered on now:
@@ -1348,16 +1446,12 @@ Rough here:
   the mini campus and a hand-drawn building in the tests.
 - Staff turns are only held to the input leak check. No gold, so no tool correctness and
   no counterfactual for them.
-- `within` (a place's enclosing spaces) is in gold and not compared. The trace does not
-  carry a place's ancestors, only the composer's facts do, so there is nothing to
-  compare with short of adding them to the trace.
 - Timing leaks are not looked at.
 
 ### Evaluation runs and the eval snapshot
 
 An evaluation run puts the question set to real models and writes down what came back.
-It is the only thing in this repository that spends money on purpose, and it is started
-by hand:
+Start a cost-capped run by hand.
 
 ```
 uv run bench run --gold gold.json --checks checks.json --rates rates.json \
@@ -1413,7 +1507,6 @@ gives up after five turns in a row with no model or no index behind them, and on
 first turn that calls a deployment with no rate. That turn is counted and scored, its
 unpriced calls are listed in the report with no cost, and nothing more is asked. One
 turn much dearer than every turn before it could still overshoot by the difference.
-Search request units (the semantic ranker's) are not costed at all.
 
 #### What is scored
 
@@ -1427,9 +1520,8 @@ model judges anything.
 - **Retrieval.** Recall@5 and MRR of the documents gold says the question is after, over
   the documents retrieved, in rank order. Only questions that are after a document
   count.
-- **Composition.** Every number in the composed text is the number of a fact its segment
-  cites (a count, a route's seconds, its metres), and every segment that cites a passage
-  is entailed by it.
+- **Composition.** Numbers must come from cited facts or verified source excerpts. Every
+  passage claim must also pass entailment.
 
 An answer is correct only when all three hold and the turn kind is the expected one.
 Each question is scored against its own persona's gold, and the figures are given per
@@ -1492,6 +1584,227 @@ Give two questions the same `pair` when they are one question under two personas
 A run always reports them apart from the template questions, in the output and in the
 eval snapshot. With none, their figures have `n` 0 and null values. That is a normal
 snapshot.
+
+#### Everyday KIT sessions
+
+The five visitor regression suites tested 600 prompts at each retrieval threshold. Four
+suites repeat the same 40 goals, each in three wordings. That gives the original goals
+480 of the 600 prompts. The fifth set tests another 40 goals, often asking for several
+facts, comparisons or calculations together. Keep those sets for regression testing and
+report the fifth separately. Their pooled success rate cannot estimate success for a
+typical user.
+
+`packages/bench/src/spatial_bench/everyday.json` defines 30 tasks on the 2026-11-21 KIT
+snapshot. Each persona gets ten sessions, thirteen turns and equal weight. This is a
+coverage choice pending real usage evidence. The sessions are authored and visible
+during development. They are unsuitable as a blind holdout.
+
+- Visitors find rooms, follow a route and ask about accessibility or missing live
+  information.
+- Staff check meeting locations, room suitability, access and equipment.
+- Maintenance users locate equipment, check inventory and ask about missing service
+  records.
+
+The same room question crosses a visibility boundary. A visitor must receive no
+confirmation of the hidden room. Staff can locate it. The original rubric describes
+mapped equipment. The combined KIT snapshot also contains generated equipment and
+inferred maintenance tasks. Keep the original suite frozen for comparisons. In
+particular, its fire hose schedule expectation conflicts with a seeded job. Never infer
+that a missing record means no work was done.
+
+Use `--everyday-expanded` in place of `--everyday` for the separate
+`everyday-expanded.json` suite. It has 150 sessions (50 per role) and 203 turns. It
+includes corrections, ambiguous rooms, routes, equipment counts, type specifications,
+scheduled work and unavailable live data. The scenarios come from visible snapshot
+records and explicit limitations. A separate Qwen generation pass drafted the English
+messages from user goals without the answer keys or previous questions. The wording was
+reviewed and edited before capture. These are synthetic regression questions. Role
+balance is deliberate. Do not treat it as observed traffic or as a held-out test once it
+has informed changes.
+
+Check guide claims against the cited source and ask for an explicit fit decision when
+the user asks if a group fits. A supported room subtotal can answer a room count even if
+the response also lists the building. A generic lack of information does not explain a
+specific limitation. Keep generated records distinct from mapped observations.
+
+Use the isolated service and the review workflow below with a separate output directory.
+
+```sh
+uv run bench kit-run "$OUT" --everyday --url "$SERVICE_URL" --gate 0.60
+# Review and judge the captured responses before scoring.
+uv run bench kit-score "$OUT" --everyday
+```
+
+Each triple contains the user message, expected action and reviewer guidance. IDs are
+ten times the one-based session number plus the zero-based turn number. Each session
+starts fresh. Every continuation uses the immediately preceding response for that
+persona and threshold. Only the question, snapshot, persona and returned state go to the
+service. Treat the results as private across roles.
+
+Score the actual user goal after website review. Accept equivalent supported answers and
+check scope, units, qualifications and all requested facts. Require a real route for
+directions. A clarification must ask for the missing information. A decline must explain
+a real limitation without revealing inaccessible data. Record a reason for each
+judgment. The scorer enforces basic evidence and response checks. A person must still
+verify the meaning. The main measure is complete sessions by persona and task. One
+failed turn fails the session. Report turn results, follow-ups, refusals and plan errors
+alongside it. Keep these figures separate from the matched visitor scores.
+
+#### Why more Everyday sessions passed
+
+On 18 December 2026 we ran the same 150
+[expanded sessions](packages/bench/src/spatial_bench/everyday-expanded.json) once per
+build against the 2026-11-21 KIT snapshot. We kept the Spark models (Qwen3.8-Flash-Next
+and EmbeddingGemma 2), 512 dimensions, summary prefixes, passage-only hybrid ranking,
+0.60 cosine threshold and targeted recovery fixed. The website's entailment review
+changed no responses in these 609 turns.
+
+| What passed | Baseline | Planner and context | Plus completeness checks |
+| -- | -: | -: | -: |
+| Whole sessions, out of 150 | 86 | 114 | 142 |
+| Sessions containing no expected refusal, out of 126 | 82 | 110 | 119 |
+| Turns requiring a factual answer, out of 172 | 124 | 154 | 163 |
+| Turns requiring clarification, out of 7 | 7 | 7 | 7 |
+| Turns requiring a meaningful refusal, out of 24 | 4 | 4 | 23 |
+| Follow-up turns, out of 53 | 39 | 49 | 51 |
+
+The last row overlaps the three turn categories. For the second row, exclude the entire
+session if any turn calls for a refusal. This keeps the earlier turns in a failed
+conversation from earning partial credit.
+
+**The planner could reach facts it used to miss.** The first change gained 31 sessions
+and lost three. All 13 equipment specification sessions had failed. Seven plans were
+rejected, five looked for documents and one found no recorded value. The planner now
+sees fields on visible equipment types and can only refer to an individual asset when
+the conversation supplies one. A model number can come straight from a cited type
+record. All 13 passed. Those questions cover just ten distinct targets, so one fix
+helped several closely related cases.
+
+**A correct fact can leave the question unanswered.** Capacity sessions went from 8 to
+15 out of 16. In turns 70 and 71 all three builds retained the same hall ID and party
+size of 165. When asked "plus two more now, still ok?", the baseline made two planning
+calls and requested only the hall's capacity of 168. The revised parser recognized the
+change, applied it to the saved number and computed one spare seat without a model call.
+Across the suite, plan rejections fell from 16 to one.
+
+**The second change gained 28 sessions and lost none.** Seven asked for a maintenance
+interval. In five of those the intermediate response already contained the frequency in
+a task row, while its prose only counted jobs. The service now selects the schedule and
+states the interval and its generated provenance. Nineteen more sessions passed because
+the service explained a limitation, including two occupancy follow-ups. On 16 of those
+19 turns the intermediate build had already abstained. On the other three it had
+substituted an access guide for live lift status, capacity for a booking, or scheduled
+jobs for open work orders. The last two gains had different upstream plans, so we cannot
+credit the checks alone.
+
+**Document ranking explains little of the measured change.** Comparing the first and
+third builds, 58 sessions improved and two regressed. Of those 58, 41 never called
+document retrieval in either build and 15 stopped calling it. Only two improved sessions
+searched documents in the third build. Guide sessions stayed at 18/22 overall, with two
+wins offset by two losses. A later guide-only rerun passed 20/22 after improving
+full-name matching and recognizing translated headings. The 150-session score above
+predates those fixes.
+
+These are synthetic regression results. The same model family drafted the English
+questions, the developers could inspect failures, and the final checks recognize
+specific language patterns. Automated checks and agent review scored the answers. Treat
+142/150 as performance on these cases. To estimate generalization, freeze the build and
+use independently written tasks with new information needs, including unfamiliar ways to
+request live data.
+
+#### KIT visitor questions by specificity
+
+`packages/bench/src/spatial_bench/kit.json` contains 40 matched families for the
+2026-11-21 KIT snapshot. Each family has one goal and three English wordings. Detailed
+questions name the source or give full location context, natural questions sound like a
+visitor asking for help, and terse questions leave out most context. The first 28
+detailed questions preserve the earlier Spark comparison. The other wordings are new.
+These are authored scenarios, so they measure sensitivity to wording on this set and
+cannot estimate the distribution of real visitor questions.
+
+Each level has 24 guide questions, five locations, seven unsupported controls and four
+genuinely ambiguous requests. A short query can still be answerable. For ambiguous
+requests, a relevant clarification earns credit. Abstaining avoids a wrong answer but
+misses the clarification. Eight questions in each level are follow-ups, included in the
+counts above. Each uses the returned state from the same detailed setup question for its
+threshold, including any pending candidates. Every other question starts fresh. IDs are
+the family number plus 0, 100 or 200 for detailed, natural or terse.
+
+To collect one run against an isolated KIT service, use a fresh directory. This makes
+120 real visitor requests and can incur model costs. The gate is an expected trace
+value. Configure the service itself to change the threshold.
+
+```sh
+uv run bench kit-run "$OUT" --url "$SERVICE_URL" --gate 0.60
+```
+
+Keep the raw `turns.jsonl` private. Run the website entailment reviewer on those turns
+and save one row per turn in `reviewed-turns.jsonl` with `id`, `gate`, `kind` and the
+surviving `segments` including citations and passages. Review those answers against the
+question, context and family goal. Record `id,gate,correct,reason` in `judgements.csv`,
+with 1 for a pass and 0 for a miss. Check all requested facts, units, qualifications and
+the intended subject. Reject guesses and irrelevant claims even when their citations are
+valid. Judge the follow-up itself here.
+
+```sh
+uv run bench kit-score "$OUT"
+```
+
+The offline scorer checks the complete set at each gate, questions, state and evidence.
+It reports correctness by specificity and task, top-five guide recall, wrong answers,
+recovery count and service latency. Follow-up correctness and success on both turns are
+separate. A missing retrieval counts against recall. Reported intervals are descriptive
+Wilson intervals within each slice. Related wordings and shared setup turns are not
+independent samples. This diagnostic does not publish an evaluation snapshot.
+
+#### Checking response relevance on saved turns
+
+`bench relevance` reads one or more KIT capture directories. Each needs the raw and
+website-reviewed JSONL files above. Run it in a private workspace with approved
+OpenAI-compatible endpoints. It sends questions, responses, cited evidence and optional
+goals to models. It makes no service requests and does not modify the captures. Model
+calls can incur charges. This diagnostic runs outside the spending ceiling of
+`bench run`.
+
+Use the service's `SPATIAL_LLM_BASE_URL`, `SPATIAL_LLM_API_KEY`,
+`SPATIAL_COMPOSITION_DEPLOYMENT`, `SPATIAL_EMBEDDING_BASE_URL`,
+`SPATIAL_EMBEDDING_API_KEY` and `SPATIAL_EMBEDDING_MODEL`.
+
+```sh
+uv run bench relevance "$RUN/fresh" "$RUN/everyday" --out "$PRIVATE" \
+    --reference goals.csv --labels verdicts.csv --workers 4
+```
+
+The suite name is the directory's final component. Both CSV inputs are optional. Supply
+one `suite,id,question,goal` per question for reference-assisted judgments. Use goals
+frozen before capture. Supply one `suite,gate,id,correct` per turn for comparison
+against human decisions, where 1 means correct and 0 means incorrect. The scorer joins
+those decisions after model calls. It reconstructs the conversation from matching state
+within the same suite, gate, snapshot and persona.
+
+- Inspired by
+  [Ragas response relevancy](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/answer_relevance/),
+  the model sees the answer alone and generates three plausible questions. The score
+  averages their embedding cosines against the user's questions in chronological order.
+  Gemma uses its sentence similarity prompt for both sides. The retrieval threshold does
+  not apply here.
+- A separate judgment flags answers that miss the subject, requested operation or
+  filter, or any required part. Faithfulness is the fraction of reviewed response lines
+  whose claims are all supported by their citations, passages or mapped route. Using the
+  exact lines prevents a judge from adding claims during extraction. This score is
+  reported independently.
+- Clarifications and abstentions receive an appropriateness judgment. The clarification
+  includes the choices offered. No cosine score applies to either.
+
+Keep all outputs private. `judge.jsonl` caches structured results by model and request,
+including prompt and schema. Reuse the output directory to resume, or choose a fresh one
+after changing the served model behind the same ID. Embeddings are batched anew.
+`scores.jsonl` contains per-turn evidence, scores and reasons. `summary.json` reports
+each gate and suite separately. With labels, it counts caught errors, missed errors,
+false alarms and accepted correct responses. Answer relevance AUC estimates how often a
+correct response outranks a miss, counting ties half. It requires both classes. Check
+disagreements by hand, especially when the writer also serves as judge. These metrics
+have no effect on live answers.
 
 #### What a run writes
 
@@ -1602,9 +1915,11 @@ one more than the spec lists.
 Worked out and printed at the end of a run, and written to the run report. Nothing
 applies them.
 
-- **Semantic ranker.** `--compare-ranker` retrieves each question a second time with the
-  ranker on, next to the retrieval the turn uses. The ranker is to be adopted when the
-  95% interval of the paired Recall@5 gain is wholly above zero.
+- **Summary fusion.** `--compare-summaries` repeats retrieval with the previous summary
+  boost on the same queries and scopes. The adoption rule reports whether the paired
+  document Recall@5 gain has a 95% interval wholly above zero. Check supporting passages
+  and unrelated questions too. A hit on the right document can still be the wrong
+  paragraph.
 - **Model pair.** `--baseline runs/run-<id>.json` compares this run with an earlier one
   on the same snapshot and question set, question by question. If this run was cheaper
   and the lower bound of its correctness difference is above minus five points, the
@@ -1627,10 +1942,8 @@ Rough here:
 - `OnnxNli` has never loaded the model. The label order comes from the model's
   `config.json` when the directory has one, and is assumed to be entailment first when
   not.
-- The numbers check reads digits and holds each to a fact the same segment cites. The
-  composer may not write digits, so every digit in an answer came from a placeholder. A
-  number the model writes out as a word gets past it. It does not go back to the trace
-  either: that a cited count is what the tools counted is the tools stage's to say.
+- The numbers check excludes labels and verified source excerpts. It checks other digits
+  against the segment’s cited values. Numbers written as words still rely on entailment.
 - Tool correctness leans on the trace. A model that plans differently from the scripted
   one and still answers right could be marked wrong on a detail of the trace. Not seen,
   since no real model has been run.

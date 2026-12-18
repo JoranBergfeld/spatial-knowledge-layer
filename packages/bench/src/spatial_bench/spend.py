@@ -86,8 +86,6 @@ class Models:
     planning: str
     composition: str
     embedding: str | None
-    # How many times a turn embeds its query: twice when the ranker is compared.
-    embeddings_per_turn: int = 1
 
 
 @dataclass(frozen=True)
@@ -104,7 +102,7 @@ def estimate(turns: int, models: Models, rates: Rates, assumed: Assumed) -> Esti
     per_turn = 2 * rates.cost(models.planning, *assumed.planning)
     per_turn += rates.cost(models.composition, *assumed.composition)
     if models.embedding is not None:
-        per_turn += models.embeddings_per_turn * rates.cost(models.embedding, assumed.embedding)
+        per_turn += rates.cost(models.embedding, assumed.embedding)
     return Estimate(turns=turns, calls=3 * turns, per_turn=per_turn, amount=turns * per_turn)
 
 
@@ -154,12 +152,8 @@ class Ledger:
         entry.cost += cost
         return cost
 
-    def add_turn(self, turn: dict[str, Any], extra_embeddings: int = 0) -> float:
-        """Count one turn's calls, as the service reported them. Returns what the turn cost.
-
-        ``extra_embeddings`` is how many more times the query was embedded outside
-        the turn, for the ranker comparison.
-        """
+    def add_turn(self, turn: dict[str, Any]) -> float:
+        """Count the turn’s actual calls. Paired retrieval reuses the query vector."""
         cost = 0.0
         for call in turn.get("llm_calls", []):
             cost += self._add(
@@ -170,8 +164,6 @@ class Ledger:
             )
         embeddings = turn.get("embedding_calls", [])
         for call in embeddings:
-            cost += self._add(call["deployment"], "embedding", call["input_tokens"], 0)
-        for call in embeddings[:1] * extra_embeddings:
             cost += self._add(call["deployment"], "embedding", call["input_tokens"], 0)
         self.largest_turn = max(self.largest_turn, cost)
         return cost

@@ -14,7 +14,9 @@ with a scripted model. It exits 1 if anything fails, a leak check above all.
 `fresh` asks the question set of a snapshot that is loaded and not promoted,
 with the scripted model. It reports and exits 0 whatever it finds.
 
-`run` is an evaluation run, and the only command here that spends money. It
+`relevance` scores saved KIT responses with a configured judge and embedding model.
+
+`run` is an evaluation run. It
 prints what the run could cost, asks, and stops before the ceiling. See
 evalrun.py. It reads the service's own environment (the database, the
 deployments, the index) plus SPATIAL_NLI_MODEL_DIR.
@@ -34,9 +36,10 @@ import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+import httpx
 import psycopg
 
-from spatial_bench import evalmetrics, evalrun, fresh, label, questions, suite
+from spatial_bench import evalmetrics, evalrun, fresh, kit, label, questions, relevance, suite
 from spatial_bench.evalrun import Outcome, Prepared, Request, RunError, Wiring
 from spatial_bench.label import LabelError
 from spatial_bench.nli import MODEL_DIR_ENV, NliError, OnnxNli
@@ -44,6 +47,7 @@ from spatial_bench.questions import GoldError
 from spatial_bench.run import BenchError
 from spatial_bench.spend import CATEGORY, Assumed, Rates, SpendError
 from spatial_core.search import LocalIndex
+from spatial_ingest.models import ModelError
 from spatial_service.evaluation import Figure, Section
 from spatial_service.store import StoreError
 
@@ -116,9 +120,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--out", type=Path, required=True, help="a directory for what it writes")
     run.add_argument("--baseline", type=Path, help="an earlier run's report, for the pair rule")
     run.add_argument(
-        "--compare-ranker",
+        "--compare-summaries",
         action="store_true",
-        help="retrieve a second time with the semantic ranker on, for its adoption rule",
+        help="retrieve a second time with the summary fusion on, for its adoption rule",
     )
     assumed = Assumed()
     run.add_argument(
@@ -139,6 +143,28 @@ def _parser() -> argparse.ArgumentParser:
     labelling.add_argument(
         "--precision-only", action="store_true", help="ask nothing, just work out the figure"
     )
+    capture = commands.add_parser("kit-run", help="run a KIT question suite")
+    judge = commands.add_parser("relevance", help="score saved KIT responses using model calls")
+    judge.add_argument("directories", type=Path, nargs="+")
+    judge.add_argument("--out", type=Path, required=True)
+    judge.add_argument("--reference", type=Path, help="CSV with suite,id,question,goal")
+    judge.add_argument("--labels", type=Path, help="CSV with suite,gate,id,correct")
+    judge.add_argument("--workers", type=int, default=4, choices=range(1, 17))
+    capture.add_argument("directory", type=Path)
+    capture.add_argument("--url", required=True, help="base URL of an isolated service")
+    capture.add_argument("--gate", type=float, default=0.60, help="expected cosine threshold")
+    strata = commands.add_parser("kit-score", help="score reviewed KIT turns by specificity")
+    strata.add_argument("directory", type=Path)
+    for command in (capture, strata):
+        group = command.add_mutually_exclusive_group()
+        group.add_argument("--everyday", action="store_true", help="use 30 mixed-role sessions")
+        group.add_argument(
+            "--everyday-expanded",
+            action="store_const",
+            const="expanded",
+            dest="everyday",
+            help="use 150 additional mixed-role sessions",
+        )
     return parser
 
 
@@ -200,7 +226,7 @@ def _fresh(args: argparse.Namespace) -> int:
     return 0
 
 
-def wiring_from_env(compare_ranker: bool) -> Wiring:
+def wiring_from_env(compare_summaries: bool) -> Wiring:
     """The real models, index and NLI model, as the environment names them."""
     from spatial_service import search
     from spatial_service.app import ConfigError, Settings, chat_llm
@@ -210,31 +236,34 @@ def wiring_from_env(compare_ranker: bool) -> Wiring:
     try:
         settings = Settings.from_env()
         index = search.from_env(os.environ, settings.database_url)
-        embedder = search.embedder_from_env(
-            os.environ,
-            endpoint=settings.endpoint,
-            api_key=settings.api_key,
-            api_version=settings.api_version,
-            timeout_seconds=settings.timeout_seconds,
+        embedder = (
+            None
+            if settings.keyword_only
+            else search.embedder_from_env(
+                os.environ,
+                endpoint=settings.endpoint,
+                api_key=settings.api_key,
+                api_version=settings.api_version,
+                timeout_seconds=settings.timeout_seconds,
+            )
         )
     except (ConfigError, ValueError) as error:
         raise RunError(str(error)) from error
     if not os.environ.get(MODEL_DIR_ENV):
         raise RunError(f"set {MODEL_DIR_ENV} to the directory with the site's NLI model")
-    if compare_ranker and (not isinstance(index, search.AzureSearch) or settings.semantic_ranker):
-        raise RunError(
-            "--compare-ranker needs an Azure index, and the ranker off for the run itself"
-        )
-    documents = Retriever(index, embedder, semantic_ranker=settings.semantic_ranker)
-    reranked = Retriever(index, embedder, semantic_ranker=True) if compare_ranker else None
+    from spatial_bench.legacy import SummaryBaseline
+
+    documents = Retriever(index, embedder, min_cosine=settings.min_cosine)
+    reranked = SummaryBaseline(index) if compare_summaries else None
     return Wiring(
         store=PostgresStore(settings.database_url),
         llm=chat_llm(settings),
         nli=OnnxNli(Path(os.environ[MODEL_DIR_ENV])),
         documents=documents,
         reranked=reranked,
-        semantic_ranker=settings.semantic_ranker,
+        embeds=embedder is not None,
         metrics=evalmetrics.from_env(),
+        targeted_recovery_only=settings.targeted_recovery_only,
     )
 
 
@@ -349,7 +378,7 @@ def _run(args: argparse.Namespace, wiring: Wiring | None, confirm: Callable[[str
         assumed=Assumed(planning=args.planning_tokens, composition=args.composition_tokens),
         baseline=json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline else None,
     )
-    wiring = wiring or wiring_from_env(args.compare_ranker)
+    wiring = wiring or wiring_from_env(args.compare_summaries)
     try:
         prepared = evalrun.prepare(request, wiring)
         _say_plan(request, prepared)
@@ -414,6 +443,18 @@ def main(
             return _fresh(args)
         if args.command == "label":
             return _label(args, confirm)
+        if args.command == "kit-run":
+            kit.capture(args.directory, args.url, args.gate, everyday=args.everyday)
+            return 0
+        if args.command == "kit-score":
+            print(json.dumps(kit.score(args.directory, everyday=args.everyday), indent=2))
+            return 0
+        if args.command == "relevance":
+            summary = relevance.assess(
+                args.directories, args.out, args.reference, args.workers, args.labels
+            )
+            print(json.dumps(summary, indent=2))
+            return 0
         return _run(args, wiring, confirm)
     except (
         GoldError,
@@ -421,6 +462,8 @@ def main(
         RunError,
         SpendError,
         NliError,
+        ModelError,
+        httpx.HTTPError,
         LabelError,
         psycopg.Error,
         StoreError,

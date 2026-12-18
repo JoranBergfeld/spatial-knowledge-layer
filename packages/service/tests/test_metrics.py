@@ -15,6 +15,7 @@ from fixture import having, installed, located, where
 from spatial_service import metrics
 from spatial_service.app import create_app
 from spatial_service.metrics import Metrics
+from spatial_service.turn_models import Turn
 
 Labels = dict[str, str]
 # No light a visitor sees in 50.34 room 107 carries a serial number: a fill rate of zero.
@@ -29,14 +30,20 @@ class Service:
         self.metrics = Metrics(MeterProvider(metric_readers=[self.reader]))
 
     def ask(
-        self, persona: str, question: str, planner: Any, composer: Any = located
+        self,
+        persona: str,
+        question: str,
+        planner: Any,
+        composer: Any = located,
+        *,
+        replan: bool = False,
     ) -> dict[str, Any]:
         llm = fixture.llm(
             planner if callable(planner) or planner is None else (lambda _p: planner),
             composer,
             [],
         )
-        app = create_app(fixture.store(), llm, self.metrics)
+        app = create_app(fixture.store(), llm, self.metrics, targeted_recovery_only=not replan)
         response = TestClient(app).post("/turn", json={"persona": persona, "question": question})
         turn: dict[str, Any] = response.json()
         return turn
@@ -115,8 +122,8 @@ def test_a_turn_that_made_a_repair_call_is_counted_repaired_or_not() -> None:
     service.ask("visitor", "Where is the Audimax?", where("Audimax"))
     assert "spatial.repair_calls" not in service.series()
 
-    service.ask("visitor", "Where is the Audimax?", broken)
-    service.ask("visitor", "Where is the Audimax?", "not a plan")
+    service.ask("visitor", "Where is the Audimax?", broken, replan=True)
+    service.ask("visitor", "Where is the Audimax?", "not a plan", replan=True)
 
     assert sorted(service.series()["spatial.repair_calls"], key=str) == sorted(
         [
@@ -127,6 +134,13 @@ def test_a_turn_that_made_a_repair_call_is_counted_repaired_or_not() -> None:
     )
     # The rate is this over the turns, which count every turn, repaired or not.
     assert sum(count for _, count in service.series()["spatial.turns"]) == 3
+
+
+def test_local_repair_does_not_inflate_model_calls() -> None:
+    service = Service()
+    answer = service.ask("visitor", "Where is the Audimax?", where("Audimax"))
+    service.metrics.record(Turn.model_validate({**answer, "recovery": "repaired"}))
+    assert "spatial.repair_calls" not in service.series()
 
 
 def test_a_coverage_gap_is_a_turn_kind_of_its_own_and_is_counted() -> None:
@@ -161,7 +175,7 @@ def test_the_labels_are_shape_persona_turn_kind_and_snapshot_and_nothing_else() 
     service = Service()
     service.ask("visitor", "Where is the Audimax?", where("Audimax"))
     service.ask("staff", "Where is 107?", where("107"))
-    service.ask("visitor", "Where is the Audimax?", broken)
+    service.ask("visitor", "Where is the Audimax?", broken, replan=True)
     service.ask("maintenance", "Where is the Audimax?", None)
     service.ask("visitor", "Where is the Bibliothek?", where("Bibliothek"))
     service.ask("visitor", "Which lights in 50.34 room 107 have a serial number?", SERIALS)

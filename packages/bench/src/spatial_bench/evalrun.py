@@ -34,6 +34,7 @@ from fastapi.testclient import TestClient
 
 from spatial_bench import stats
 from spatial_bench.evalmetrics import EvalMetrics
+from spatial_bench.legacy import SummaryBaseline
 from spatial_bench.nli import Nli
 from spatial_bench.questions import HAND_WRITTEN, ExpectedKind, Question, QuestionSet
 from spatial_bench.run import Asked
@@ -86,12 +87,12 @@ class Wiring:
     llm: Llm
     nli: Nli
     documents: Documents | None = None
-    # The same retrieval with the semantic ranker on, when the run compares it.
-    reranked: Documents | None = None
+    # The same retrieval with the summary fusion on, when the run compares it.
+    reranked: SummaryBaseline | None = None
     # Whether ``documents`` embeds its queries. Keyword-only retrieval names no deployment.
     embeds: bool = True
-    semantic_ranker: bool = False
     metrics: EvalMetrics = field(default_factory=EvalMetrics)
+    targeted_recovery_only: bool = True
 
 
 @dataclass(frozen=True)
@@ -186,7 +187,6 @@ def prepare(request: Request, wiring: Wiring) -> Prepared:
         planning=wiring.llm.planning.name,
         composition=wiring.llm.composition.name,
         embedding=embedding,
-        embeddings_per_turn=2 if wiring.reranked is not None else 1,
     )
     try:
         cost = estimate(len(request.questions), models, request.rates, request.assumed)
@@ -215,7 +215,7 @@ def prepare(request: Request, wiring: Wiring) -> Prepared:
             embedding=models.embedding,
             nli=wiring.nli.name,
         ),
-        semantic_ranker=wiring.semantic_ranker,
+        semantic_ranker=False,
         gold_sha256=request.gold_sha256,
     )
     return Prepared(run, models, cost)
@@ -224,23 +224,20 @@ def prepare(request: Request, wiring: Wiring) -> Prepared:
 class _Paired:
     """Retrieval as the turn uses it, with the ranker's version of each one kept beside it."""
 
-    def __init__(self, plain: Documents, reranked: Documents) -> None:
+    def __init__(self, plain: Documents, reranked: SummaryBaseline) -> None:
         self.plain = plain
         self.reranked = reranked
         self.last: list[str] | None = None
-        self.extra = 0
 
     def retrieve(self, venue: Venue, anchors: Anchors, query: str) -> Retrieval:
         found = self.plain.retrieve(venue, anchors, query)
-        again = self.reranked.retrieve(venue, anchors, query)
-        self.last = list(dict.fromkeys(passage.chunk.document_id for passage in again.passages))
-        self.extra += again.embedding is not None
+        again = self.reranked.compare(found)
+        self.last = list(dict.fromkeys(passage.chunk.document_id for passage in again))
         return found
 
-    def take(self) -> tuple[list[str] | None, int]:
-        last, extra = self.last, self.extra
-        self.last, self.extra = None, 0
-        return last, extra
+    def take(self) -> list[str] | None:
+        last, self.last = self.last, None
+        return last
 
 
 def execute(request: Request, wiring: Wiring, prepared: Prepared) -> Outcome:
@@ -251,7 +248,12 @@ def execute(request: Request, wiring: Wiring, prepared: Prepared) -> Outcome:
     documents = wiring.documents
     if wiring.documents is not None and wiring.reranked is not None:
         documents = paired = _Paired(wiring.documents, wiring.reranked)
-    app = create_app(wiring.store, wiring.llm, documents=documents)
+    app = create_app(
+        wiring.store,
+        wiring.llm,
+        documents=documents,
+        targeted_recovery_only=wiring.targeted_recovery_only,
+    )
     stopped = None
     streak = 0
     # One client for the whole run, so the model clients keep one event loop.
@@ -275,8 +277,8 @@ def execute(request: Request, wiring: Wiring, prepared: Prepared) -> Outcome:
                 },
             )
             turn = response.json()
-            reranked, extra = paired.take() if paired else (None, 0)
-            ledger.add_turn(turn, extra)
+            reranked = paired.take() if paired else None
+            ledger.add_turn(turn)
             asked = Asked(question, response.status_code, turn, (), (), ())
             scored.append(score(asked, wiring.nli, set_name=set_name, reranked=reranked))
             if ledger.unpriced:

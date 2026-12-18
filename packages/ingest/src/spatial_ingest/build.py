@@ -73,6 +73,12 @@ def _jsonl(records: Iterable[BaseModel]) -> bytes:
 _PartSpec = tuple[str, Sequence[BaseModel], tuple[str, ...]]
 
 
+def _publish(bundle: Path, manifest: dict[str, Any]) -> None:
+    data = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    documents.atomic_write(bundle / MANIFEST_FILE, data.encode())
+    documents.finish(bundle)
+
+
 def _write_parts(bundle: Path, specs: Iterable[_PartSpec]) -> dict[str, Any]:
     """Write each part as JSON lines and return what the manifest says of it."""
     tool = f"spatial-ingest@{version('spatial-ingest')}"
@@ -81,7 +87,7 @@ def _write_parts(bundle: Path, specs: Iterable[_PartSpec]) -> dict[str, Any]:
         content = _jsonl(records)
         path = bundle / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+        documents.atomic_write(path, content)
         parts[name] = {
             "sha256": hashlib.sha256(content).hexdigest(),
             "records": len(records),
@@ -172,11 +178,11 @@ def build(
     inventory_file: Path | None = None,
     corpus_file: Path | None = None,
     refetch_documents: bool = False,
+    summary_prefix: bool = True,
     model_client: Callable[[], models.Models] = models.from_env,
 ) -> Path:
     bundle = out / date
     pull_dir = bundle / "pull"
-    manifest_path = bundle / MANIFEST_FILE
 
     if refetch or not pull.has_pull(pull_dir):
         if extract is not None:
@@ -238,12 +244,15 @@ def build(
         corpus=corpus,
         bundle=bundle,
         spaces=structure.spaces,
+        edges=structure.edges,
         types=all_types,
         assets=all_assets,
         models=model_client,
         today=datetime.datetime.now(datetime.UTC).date().isoformat(),
         refetch=refetch_documents,
         embedding=models.configured_embedding(),
+        dimensions=models.configured_dimensions(),
+        summary_prefix=summary_prefix,
     )
     translation_rules = (models.PROMPT_VERSION,) if prose.translations else ()
     summary_rules = (summaries.PROMPT_VERSION,) if prose.summaries else ()
@@ -325,9 +334,7 @@ def build(
         # The index load writes the chunks to, and what promote points at.
         "documents": {"index": index_name(venue.id, date), **prose.summary},
     }
-    manifest_path.write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    _publish(bundle, manifest)
     return bundle
 
 
@@ -338,6 +345,7 @@ def build_handover(
     out: Path,
     handover: Path,
     refetch_documents: bool = False,
+    summary_prefix: bool = True,
     model_client: Callable[[], models.Models] = models.from_env,
 ) -> Path:
     """The test bench's bundle, from a handover the operator fetched into ``handover``.
@@ -389,6 +397,8 @@ def build_handover(
         today=datetime.datetime.now(datetime.UTC).date().isoformat(),
         refetch=refetch_documents,
         embedding=models.configured_embedding(),
+        dimensions=models.configured_dimensions(),
+        summary_prefix=summary_prefix,
         fetcher=ocr_text,
     )
     summary_rules = (summaries.PROMPT_VERSION,) if prose.summaries else ()
@@ -462,7 +472,5 @@ def build_handover(
         },
         "documents": {"index": index_name(definition.id, date), **prose.summary},
     }
-    (bundle / MANIFEST_FILE).write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    _publish(bundle, manifest)
     return bundle

@@ -89,19 +89,14 @@ def test_the_host_words_a_missing_attribute_and_the_answer_has_to_carry_it() -> 
     plan = having("serial_number", "recorded", place="Audimax", kind="lights")
     turn = ask("visitor", "Which lights have a serial number?", plan, silent)
 
-    # An answer that drops the condition, or the assets with nothing recorded, is rejected.
-    assert (turn["kind"], turn["cause"]) == ("abstention", "composition-rejected")
-    [told] = seen[0]["filters"]
-    for ref in (told["condition"], told["not_recorded"]["as"], *told["not_recorded"]["counts"]):
-        assert (
-            f"no segment names {ref}, which the answer has to"
-            in (turn["trace"]["composition_rejection"])
-        )
-    # The composer hears the test and not the words. Those the host fills in.
-    assert "serial" not in json.dumps({k: v for k, v in seen[0].items() if k != "question"})
+    assert not seen
+    assert texts(turn)[-2:] == [
+        "Counted: serial number recorded.",
+        "2 generated assets with no serial number recorded.",
+    ]
 
 
-def test_an_answer_that_turns_a_gap_into_a_fact_about_the_world_is_rejected() -> None:
+def test_a_composer_cannot_turn_a_gap_into_a_fact_about_the_world() -> None:
     def overreaching(payload: dict[str, Any]) -> str:
         draft = json.loads(filtered(payload))
         draft["segments"][-1]["text"] += " They were never given one."
@@ -110,8 +105,8 @@ def test_an_answer_that_turns_a_gap_into_a_fact_about_the_world_is_rejected() ->
     plan = having("serial_number", "recorded", place="Audimax", kind="lights")
     turn = ask("visitor", "Which lights have a serial number?", plan, overreaching)
 
-    assert (turn["kind"], turn["cause"]) == ("abstention", "composition-rejected")
-    assert turn["trace"]["composition_rejection"] == ["segment 4 says 'never'"]
+    assert turn["kind"] == "answer"
+    assert "never" not in " ".join(texts(turn))
 
 
 def test_none_of_a_type_in_scope_is_still_a_count_of_zero_with_no_rate_to_give() -> None:
@@ -337,6 +332,7 @@ def test_a_constraint_outside_the_catalogue_is_a_typed_rejection() -> None:
         "Which assets in the Audimax are red?",
         repaired_by(having("colour", "recorded", place="Audimax"), good),
         filtered,
+        replan=True,
     )
 
     assert (turn["kind"], turn["recovery"]) == ("answer", "repaired")
@@ -359,7 +355,7 @@ def test_an_attribute_beyond_clearance_is_rejected_like_one_that_does_not_exist(
 
     for turn in (hidden, missing):
         assert (turn["kind"], turn["cause"]) == ("abstention", "plan-rejected")
-        assert [c["purpose"] for c in turn["llm_calls"]] == ["planning", "recovery"]
+        assert [c["purpose"] for c in turn["llm_calls"]] == ["planning"]
     assert hidden["segments"] == missing["segments"]
     assert hidden["state"] == missing["state"]
     reasons = [t["trace"]["plans"][0]["trigger"]["reasons"][0] for t in (hidden, missing)]
@@ -489,7 +485,7 @@ def test_a_filtered_turn_shows_a_model_nothing_the_persona_cannot_see(persona: P
         turn = ask(persona.value, "What is there?", plan, filtered, inputs=inputs)
         assert turn["kind"] == "answer"
 
-    assert len(inputs) > 15
+    assert len(inputs) == 8
     for text in inputs:
         assert fixture.BREAKER not in text
         for secret in hidden:

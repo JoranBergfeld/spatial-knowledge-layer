@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 import pytest
@@ -101,7 +100,7 @@ def test_where_assets_of_a_type_are_is_listed_by_space() -> None:
         "seed:asset:L3",
         "seed:asset:L5",
     ]
-    assert [c["purpose"] for c in turn["llm_calls"]] == ["planning", "composition"]
+    assert [c["purpose"] for c in turn["llm_calls"]] == ["planning"]
 
 
 def test_none_of_a_type_where_other_things_are_installed_is_a_count_of_zero() -> None:
@@ -245,13 +244,8 @@ def test_a_scale_level_in_the_question_sets_the_scope_and_the_grouping() -> None
     ]
     assert turn["trace"]["assets"]["scope"] == "osm:way/100"
     assert turn["trace"]["assets"]["grouped_by"] == "floor"
-    [leader] = seen[0]["leaders"]
-    assert leader == seen[0]["rows"][0]["of"]
-    # The composer is told references and kinds. No label, and no number to copy.
-    told = json.dumps({k: v for k, v in seen[0].items() if k != "question"})
-    assert "50.34" not in told
-    assert "level" not in told
-    assert not any(character.isdigit() for character in re.sub(r'"f[0-9]+"', "", told))
+    assert not seen
+    assert turn["trace"]["assets"]["rows"][0]["rank"] == 1
     # Scope is the building, so 30.10's floor is no part of it.
     assert "30.10" not in json.dumps(turn["segments"])
 
@@ -292,22 +286,20 @@ def test_a_space_with_no_recorded_installations_is_said_so_and_never_ranked() ->
     ]
 
 
-def test_an_answer_that_leaves_out_a_gap_or_half_a_split_count_is_rejected() -> None:
+def test_a_composer_cannot_omit_a_gap_or_half_a_split_count() -> None:
     def no_gaps(payload: dict[str, Any]) -> str:
         return counted({**payload, "no_recorded_installations": []})
 
     turn = ask(
         "staff", "Which building has the most?", most("building", "fire extinguishers"), no_gaps
     )
-    assert (turn["kind"], turn["cause"]) == ("abstention", "composition-rejected")
-    assert "which the answer has to" in turn["trace"]["composition_rejection"][0]
+    assert texts(turn)[-1] == "No recorded installations: Mensa."
 
     def half(payload: dict[str, Any]) -> str:
         return counted({**payload, "total": payload["total"][:1]})
 
     turn = ask("visitor", "What is in the Audimax?", installed("Audimax"), half)
-    assert (turn["kind"], turn["cause"]) == ("abstention", "composition-rejected")
-    assert any("one count with" in r for r in turn["trace"]["composition_rejection"])
+    assert "generated assets and 1 sourced asset" in texts(turn)[0]
 
 
 # --- abstentions --------------------------------------------------------------------------
@@ -377,7 +369,11 @@ def test_an_asset_plan_that_breaks_a_rule_is_rejected(change: dict[str, Any], re
 @pytest.mark.parametrize("persona", [p.value for p in PERSONAS])
 def test_a_scale_level_the_venue_lacks_is_a_malformed_argument_for_everyone(persona: str) -> None:
     turn = ask(
-        persona, "Which wing has the most?", repaired_by(most("wing"), most("floor")), counted
+        persona,
+        "Which wing has the most?",
+        repaired_by(most("wing"), most("floor")),
+        counted,
+        replan=True,
     )
 
     assert (turn["kind"], turn["recovery"]) == ("answer", "repaired")
@@ -611,7 +607,7 @@ def test_nothing_the_persona_cannot_see_reaches_a_model(persona: Persona) -> Non
         # State a client sent back is cut to what the persona can see.
         assert set(turn["state"]["asset_types"]) <= seen_types[persona]
 
-    assert len(inputs) > 20
+    assert len(inputs) == 12
     for text in inputs:
         for secret in hidden:
             assert secret not in text

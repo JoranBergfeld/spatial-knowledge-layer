@@ -17,7 +17,6 @@ def _stand_in_search_index(tmp_path_factory: pytest.TempPathFactory) -> Iterator
     a directory to itself sets the variable again.
     """
     patch = pytest.MonkeyPatch()
-    patch.delenv("AZURE_SEARCH_ENDPOINT", raising=False)
     patch.setenv(SEARCH_DIR_ENV, str(tmp_path_factory.mktemp("search")))
     yield
     patch.undo()

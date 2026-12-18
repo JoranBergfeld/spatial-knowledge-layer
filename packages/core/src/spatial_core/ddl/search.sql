@@ -30,7 +30,7 @@ CREATE TABLE search.{table} (
     link_status          text NOT NULL,
     link_checked_on      text NOT NULL,
     embedding            vector({dimensions}) NOT NULL,
-    -- English, like the Azure index's analyzer. Title and text both, as one.
+    -- English stemming over title and text together.
     words                tsvector GENERATED ALWAYS AS
                              (to_tsvector('english', title || ' ' || text)) STORED
 );

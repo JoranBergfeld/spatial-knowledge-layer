@@ -121,7 +121,7 @@ def test_a_v1_server_embeds_in_place_of_the_azure_deployment(
         url: str, *, headers: dict[str, Any], json: dict[str, Any], **_: Any
     ) -> httpx.Response:
         sent.append((url, headers, json))
-        answer = {"data": [{"embedding": [0.6, 0.8]}], "usage": {"prompt_tokens": 2}}
+        answer = {"data": [{"index": 0, "embedding": [0.6, 0.8]}], "usage": {"prompt_tokens": 2}}
         return httpx.Response(200, json=answer, request=httpx.Request("POST", url))
 
     monkeypatch.setattr(models.httpx, "post", post)
@@ -132,7 +132,7 @@ def test_a_v1_server_embeds_in_place_of_the_azure_deployment(
         models.EMBEDDING_BASE_URL_ENV: "http://spark:8103/v1/",
         models.EMBEDDING_API_KEY_ENV: "spark-key",
         models.EMBEDDING_MODEL_ENV: "google/embeddinggemma-2",
-        models.EMBEDDING_DIMENSIONS_ENV: "512",
+        models.EMBEDDING_DIMENSIONS_ENV: "2",
     }
     client = models.from_env(env)
 
@@ -145,7 +145,7 @@ def test_a_v1_server_embeds_in_place_of_the_azure_deployment(
     (url, headers, body) = sent[0]
     assert url == "http://spark:8103/v1/embeddings"
     assert headers == {"Authorization": "Bearer spark-key"}
-    assert body == {"model": "google/embeddinggemma-2", "input": ["a passage"], "dimensions": 512}
+    assert body == {"model": "google/embeddinggemma-2", "input": ["a passage"], "dimensions": 2}
 
 
 def test_a_v1_server_needs_its_key_and_model_not_an_azure_embedding_deployment() -> None:
@@ -174,7 +174,7 @@ def test_a_v1_server_translates_and_summarises_in_place_of_azure(
         sent.append((url, headers, json))
         if url.endswith("/embeddings"):
             answer: dict[str, Any] = {
-                "data": [{"embedding": [0.6, 0.8]}],
+                "data": [{"index": 0, "embedding": [0.6, 0.8]}],
                 "usage": {"prompt_tokens": 2},
             }
         else:
@@ -229,3 +229,16 @@ def test_azure_is_still_needed_while_something_goes_there() -> None:
     }
     with pytest.raises(models.ModelError, match="AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_API_KEY"):
         models.from_env(env)
+
+
+def test_batch_indices_are_checked_and_tokens_total_exactly() -> None:
+    from spatial_ingest import models
+
+    rows = [{"index": 1, "embedding": [1, 0]}, {"index": 0, "embedding": [0, 1]}]
+    payload = {"data": rows, "usage": {"prompt_tokens": 7}}
+    embedded = models._embedded(payload, "model", 2)
+    assert [e.vector for e in embedded] == [(0, 1), (1, 0)]
+    assert sum(e.input_tokens for e in embedded) == 7
+    for invalid in [rows[:1], [rows[1], rows[1]], [rows[0], {"index": 0, "embedding": [0, 0]}]]:
+        with pytest.raises(models.ModelError):
+            models._embedded({**payload, "data": invalid}, "model", 2)

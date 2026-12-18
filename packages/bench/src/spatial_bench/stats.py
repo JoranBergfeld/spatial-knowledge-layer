@@ -64,15 +64,15 @@ class Rule:
 
 
 def ranker_rule(gains: Sequence[float] | None) -> Rule:
-    """The semantic ranker is adopted when the interval of its paired Recall@5 gain excludes zero.
+    """The summary fusion is adopted when the interval of its paired Recall@5 gain excludes zero.
 
     ``gains`` is, per question, Recall@5 with the ranker minus Recall@5 without.
     An interval wholly below zero excludes zero too, and adopts nothing.
     """
-    name = "semantic ranker"
+    name = "summary fusion"
     if gains is None:
         nothing = Figure(value=None, n=0, ci95=None)
-        return Rule(name, nothing, None, "not compared in this run (--compare-ranker)")
+        return Rule(name, nothing, None, "not compared in this run (--compare-summaries)")
     difference = mean(gains)
     if difference.ci95 is None:
         return Rule(name, difference, None, "no question with a document to find")

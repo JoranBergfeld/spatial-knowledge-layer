@@ -2,8 +2,8 @@
 
 A filtered answer is an asset answer (compose.py) over the assets that passed, with
 one more fact per filter: the condition, in the host's words. "no serial number
-recorded", "service due before 2026-01-01". The model places it and cannot reword
-it, and the answer has to name it, or a filtered count would read as the whole.
+recorded", "service due before 2026-01-01". The renderer includes each condition
+in the answer, or a filtered count would read as the whole.
 
 Where a filter tests a value, the assets that carry no value did not fail it. They
 are not recorded, so they get a count of their own that the answer has to name too.
@@ -14,9 +14,6 @@ constraint each: the scope and types as ids, the filter itself as words. The nex
 turn's planner hears the filters, and only those the persona's catalogue still
 vouches for.
 
-The model still writes the words around the placeholders, so the instructions tell
-it what a gap is, and an answer saying "never" is thrown out. That one word is all
-that is checked. Mostly works.
 """
 
 from __future__ import annotations
@@ -38,19 +35,6 @@ SERVICE_DUE_BASIS = (
     "the latest service event, or the installation date where there is none, plus a default "
     f"interval of {attributes.SERVICE_INTERVAL_YEARS} year, the same for every asset type"
 )
-BANNED = ("never",)
-
-RULES = """
-"filters" lists what the assets counted were tested for. Each "condition" is a
-placeholder that fills in as the test in words: name every one of them, so the count
-reads as the count of assets it holds for. Write the condition's placeholder in the
-text where the test goes, and never word the test yourself, not even to say what is
-not recorded. "not_recorded", where present, are assets
-in scope that carry no value to test: "counts" is how many and "as" fills in as what
-they lack. Say that it is not recorded for them and nothing more. It is a gap in the
-data. Do not say they passed or failed the test, that something was never done, or
-anything else about the assets themselves.
-"""
 
 GAP = "No {what} is recorded for the assets asked about in {scope}."
 GAP_ANYWHERE = "No {what} is recorded for the assets asked about."
@@ -82,9 +66,7 @@ def annotate(venue: Venue, answer: Answer, found: ScopeResult) -> Answer:
     for rate in found.filters:
         one = rate.filter
         text = attributes.condition(one)
-        entry: dict[str, Any] = {
-            "condition": facts.condition(text, _citation(one, text), test=one.test.value)
-        }
+        entry: dict[str, Any] = {"condition": facts.condition(text, _citation(one, text))}
         required.append(entry["condition"])
         if one.test is not FilterTest.NOT_RECORDED and rate.lacking:
             lacking = attributes.not_recorded(one.attribute)
@@ -93,21 +75,18 @@ def annotate(venue: Venue, answer: Answer, found: ScopeResult) -> Answer:
                 space_id=found.scope,
                 noun=total.noun,
             )
-            lacked = facts.condition(
-                lacking, _citation(one, lacking), test=FilterTest.NOT_RECORDED.value
-            )
+            lacked = facts.condition(lacking, _citation(one, lacking))
             entry["not_recorded"] = {"counts": counts, "as": lacked}
             required += [*counts, lacked]
             together.append(counts)
         told.append(entry)
-    payload = {**answer.payload, "filters": told, "required": required, "facts": facts.told()}
+    payload = {**answer.payload, "filters": told}
     return replace(
         answer,
         facts=facts.items,
         payload=payload,
         required=required,
         together=together,
-        banned=BANNED,
     )
 
 
