@@ -135,7 +135,10 @@ def _shown(title: str, passages: Sequence[Chunk]) -> str:
 
 
 def build(
-    chunks: Sequence[Chunk], known: Iterable[Summary], model: Callable[[], Models]
+    chunks: Sequence[Chunk],
+    known: Iterable[Summary],
+    model: Callable[[], Models],
+    checkpoint: Callable[[Summary], None] | None = None,
 ) -> list[Summary]:
     """A summary for every document that has passages, parts included, in id order.
 
@@ -178,6 +181,9 @@ def build(
                 input_tokens=answer.input_tokens,
                 output_tokens=answer.output_tokens,
             )
+            have[prompt, source_hash] = made
+            if checkpoint:
+                checkpoint(made)
         made = made.model_copy(update=fields)
         summaries.append(made)
         return made

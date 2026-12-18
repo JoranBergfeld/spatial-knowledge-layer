@@ -46,6 +46,7 @@ class _Entry(BaseModel):
 
 class AnchorSpec(_Entry):
     building: str | None = None
+    rooms: tuple[str, ...] = ()
     space: str | None = None
     asset_type: str | None = None
     asset: str | None = None
@@ -55,6 +56,8 @@ class AnchorSpec(_Entry):
 
     @model_validator(mode="after")
     def _names_one_thing(self) -> Self:
+        if self.rooms and not self.building:
+            raise ValueError("room labels require a building")
         named = (self.building, self.space, self.asset_type, self.asset)
         if len([value for value in named if value]) != 1:
             raise ValueError("an anchor names exactly one of building, space, asset_type or asset")

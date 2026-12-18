@@ -1,9 +1,4 @@
-"""The Azure AI Search and embedding clients, against a transport that answers from a script.
-
-Nothing else exercises these: every other test searches the stand-in index. So this
-only pins the request the service sends and how it reads the answer. Whether Azure
-agrees is not something a test here can say.
-"""
+"""Embedding clients against a scripted transport."""
 
 from __future__ import annotations
 
@@ -16,16 +11,14 @@ import pytest
 
 import fixture
 import papers
-from spatial_core.records import ChunkRole, Persona
-from spatial_core.search import Filter, IndexRef, Query
-from spatial_service.retrieval import Anchors, Embedded, RetrievalUnavailable, Retriever
+from spatial_core.records import Persona
+from spatial_core.search import Filter, IndexRef
+from spatial_service.retrieval import Anchors, Embedded, Retriever, trace
 from spatial_service.search import (
     AzureEmbedder,
-    AzureSearch,
     OpenAIEmbedder,
     RoutedEmbedder,
     embedder_from_env,
-    odata,
 )
 
 FILTER = Filter(
@@ -41,77 +34,6 @@ def serving(answer: dict[str, Any], seen: list[httpx.Request], status: int = 200
         return httpx.Response(status, json=answer)
 
     return httpx.MockTransport(handle)
-
-
-def test_the_filter_is_rendered_clause_for_clause() -> None:
-    assert odata(FILTER) == (
-        "search.in(role, 'passage|summary', '|')"
-        " and search.in(clearance_class, 'staff|visitor', '|')"
-        " and (asset_type_ids/any(x: search.in(x, 'seed:type:a|seed:type:b', '|'))"
-        " or asset_ids/any(x: search.in(x, 'osm:asset:node/1', '|')))"
-    )
-
-
-def test_a_fetch_of_one_documents_passages_narrows_role_and_document() -> None:
-    only = Filter(
-        clearance_classes=(Persona.VISITOR,),
-        space_ids=frozenset({"osm:way/1"}),
-        roles=(ChunkRole.PASSAGE,),
-        document_ids=frozenset({"manual:q'4"}),
-    )
-
-    assert odata(only) == (
-        "search.in(role, 'passage', '|')"
-        " and search.in(clearance_class, 'visitor', '|')"
-        " and (space_ids/any(x: search.in(x, 'osm:way/1', '|')))"
-        " and search.in(document_id, 'manual:q''4', '|')"
-    )
-
-
-def test_an_id_with_the_delimiter_in_it_is_refused_not_split() -> None:
-    with pytest.raises(ValueError, match="splits on"):
-        odata(Filter(clearance_classes=(Persona.VISITOR,), space_ids=frozenset({"a|b"})))
-
-
-@pytest.mark.parametrize("semantic", [False, True])
-def test_a_search_sends_words_vector_and_filter_and_the_ranker_only_when_on(
-    semantic: bool,
-) -> None:
-    [chunk] = [c for c in papers.passages() if c.id == "manual:b1#0"]
-    row = {**chunk.model_dump(mode="json"), "key": "abc", "@search.score": 0.03}
-    seen: list[httpx.Request] = []
-    index = AzureSearch(
-        endpoint="https://search.example/", api_key="k", transport=serving({"value": [row]}, seen)
-    )
-
-    query = Query("lamp", FILTER, vector=(0.1, 0.2), top=20, semantic_ranker=semantic)
-    hits = index.search("spatial-mini-20260915", query)
-
-    [request] = seen
-    assert request.url.path == "/indexes/spatial-mini-20260915/docs/search"
-    assert request.url.params["api-version"] == "2024-07-01"
-    assert request.headers["api-key"] == "k"
-    body = json.loads(request.content)
-    assert body["search"] == "lamp"
-    assert body["filter"] == odata(FILTER)
-    assert body["top"] == 20
-    assert body["vectorQueries"] == [
-        {"kind": "vector", "vector": [0.1, 0.2], "fields": "vector", "k": 50}
-    ]
-    if semantic:
-        assert (body["queryType"], body["semanticConfiguration"]) == ("semantic", "chunks")
-    else:
-        assert "queryType" not in body and "semanticConfiguration" not in body
-    assert [(hit.chunk, hit.rank) for hit in hits] == [(chunk, 1)]
-
-
-def test_a_search_the_service_cannot_make_is_retrieval_unavailable() -> None:
-    index = AzureSearch(
-        endpoint="https://search.example", api_key="k", transport=serving({}, [], status=503)
-    )
-
-    with pytest.raises(RetrievalUnavailable):
-        index.search("spatial-mini-20260915", Query("lamp", FILTER))
 
 
 def test_a_query_is_embedded_by_the_deployment_named() -> None:
@@ -210,3 +132,30 @@ def test_the_query_gets_the_snapshots_prompt_and_is_cut_to_the_index_size() -> N
     assert query.text == "lamp"
     assert query.vector is not None
     assert query.vector == pytest.approx(papers.vector("task: q | lamp"))
+
+
+@pytest.mark.parametrize(
+    ("model", "dimensions", "prefix", "override", "expected"),
+    [
+        ("google/embeddinggemma-2", 512, True, None, 0.60),
+        ("google/embeddinggemma-2", 512, True, 0.0, 0.0),
+        ("google/embeddinggemma-2", 512, True, 0.25, 0.25),
+        ("google/embeddinggemma-2", 512, False, None, 0.25),
+        ("google/embeddinggemma-2", 768, True, None, 0.25),
+        ("other-model", 512, True, None, 0.25),
+    ],
+)
+def test_the_vector_cutoff_follows_the_snapshot_unless_overridden(
+    model: str, dimensions: int, prefix: bool, override: float | None, expected: float
+) -> None:
+    store = papers.store()
+    store.index = IndexRef(papers.INDEX, model, dimensions=dimensions, summary_prefix=prefix)
+    venue = store.venue(fixture.SNAPSHOT, Persona.VISITOR)
+    index = papers.Recording(papers.index())
+    retriever = Retriever(index, papers.Embedder(), min_cosine=override)
+    anchors = Anchors(by="places", scope=None, space_ids=frozenset(venue.spaces))
+
+    result = retriever.retrieve(venue, anchors, "lamp")
+
+    [query] = index.queries
+    assert query.min_cosine == trace("s2", result).min_cosine == expected

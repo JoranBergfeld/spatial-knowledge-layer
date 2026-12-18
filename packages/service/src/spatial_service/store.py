@@ -257,6 +257,8 @@ class PostgresStore:
                 " manifest #>> '{documents,embedding,deployment}' AS embedding_deployment,"
                 " manifest #>> '{documents,embedding,prompts,query}' AS query_prompt,"
                 " (manifest #>> '{documents,embedding,dimensions}')::int AS dimensions,"
+                " COALESCE((manifest #>> '{documents,summary_prefix}')::bool, true)"
+                " AS summary_prefix,"
                 " manifest -> 'default_origin' ->> 'edge' AS default_origin"
                 " FROM control.snapshots WHERE snapshot = %s",
                 (snapshot,),
@@ -289,6 +291,7 @@ class PostgresStore:
                 loaded["embedding_deployment"],
                 query_prompt=loaded["query_prompt"] or "",
                 dimensions=loaded["dimensions"],
+                summary_prefix=loaded["summary_prefix"],
             )
             if loaded["search_index"]
             else None,

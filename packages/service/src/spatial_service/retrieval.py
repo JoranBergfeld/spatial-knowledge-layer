@@ -30,15 +30,8 @@ refuses what does not pass, in case an index ever gets it wrong.
 Rough edge: for a place high in the tree the id lists get long (every visible
 space and asset under it). Fine on the mini campus, not measured on the real one.
 
-Summaries. The index also holds one summary per document (role "summary"), with
-its document's anchors and clearance, so the same filter admits it. The search
-covers both roles, and a summary that hits is a hit for its document: each of the
-document's passages gets the summary's rank added to its own, RRF style. If none
-of that document's passages made the candidates, one more search fetches them
-(same filter, that document, passages only). Then every summary is dropped. Only
-a chunk that is evidence leaves this module: the passages list, the ids a step
-reports and the trace are built from that and nothing else. The trace says a
-document was found through its summary and never shows the summary.
+Summary text can enrich the indexed vectors. Live retrieval ranks passages once.
+The benchmark keeps the previous summary fusion for paired evaluation.
 
 Passages and facts are separate lists from here to composition. Nothing here
 scores a fact. The fusion above is over document search results only.
@@ -49,20 +42,18 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, replace
-from typing import Protocol
+from typing import Protocol, cast
 
 from pydantic import BaseModel, ConfigDict
 
 from spatial_core.records import PERSONAS, Chunk, ChunkRole, Persona, Space
-from spatial_core.search import RRF_K, Filter, Hit, Query, SearchQueries
+from spatial_core.search import Filter, IndexRef, Query, SearchQueries
 from spatial_service.assets import ScopeResult
 from spatial_service.places import BUILDING, Venue, tier
 
 # How many passages a retrieval returns.
 TOP = 5
-# How many chunks, of either role, the index is asked for per passage returned.
-CANDIDATES_PER_PASSAGE = 4
-
+DEFAULT_MIN_COSINE = 0.25
 ANCHORED_BY_PLACE = "places"
 ANCHORED_BY_ASSETS = "assets"
 
@@ -129,12 +120,13 @@ def anchors_of_assets(venue: Venue, found: ScopeResult) -> Anchors:
 
 
 def document_filter(persona: Persona, anchors: Anchors) -> Filter:
-    """The retrieval filter for one persona. Both roles: summaries rank, passages return."""
+    """The retrieval filter for one persona. Live queries rank passages only."""
     return Filter(
         clearance_classes=tuple(p for p in PERSONAS if p.rank <= persona.rank),
         space_ids=anchors.space_ids,
         asset_type_ids=anchors.asset_type_ids,
         asset_ids=anchors.asset_ids,
+        roles=(ChunkRole.PASSAGE,),
     )
 
 
@@ -165,6 +157,7 @@ class Passage:
     chunk: Chunk
     # Whether its document's summary matched the query better than the passage did.
     via_summary: bool = False
+    cosine: float | None = None
 
 
 @dataclass(frozen=True)
@@ -174,7 +167,7 @@ class Retrieval:
     filter: Filter
     passages: tuple[Passage, ...] = ()
     index: str | None = None
-    semantic_ranker: bool = False
+    min_cosine: float = DEFAULT_MIN_COSINE
     top: int = TOP
     # Hits the index returned that the filter does not pass. Should always be zero.
     refused: int = 0
@@ -198,6 +191,18 @@ def _cut(embedded: Embedded, dimensions: int | None) -> Embedded:
     return replace(embedded, vector=tuple(value / norm for value in head))
 
 
+def _default_min_cosine(ref: IndexRef | None) -> float:
+    # The KIT sweep calibrated this combination. One service can serve multiple snapshots.
+    if (
+        ref is not None
+        and ref.embedding_deployment == "google/embeddinggemma-2"
+        and ref.dimensions == 512
+        and ref.summary_prefix
+    ):
+        return 0.60
+    return DEFAULT_MIN_COSINE
+
+
 class Retriever:
     """The retrieval tool, bound by the host to an index and an embedding client."""
 
@@ -206,13 +211,36 @@ class Retriever:
         index: SearchQueries,
         embedder: Embedder | None = None,
         *,
-        semantic_ranker: bool = False,
+        min_cosine: float | None = None,
         top: int = TOP,
     ) -> None:
         self.index = index
         self.embedder = embedder
-        self.semantic_ranker = semantic_ranker
+        if min_cosine is not None and not -1 <= min_cosine <= 1:
+            raise ValueError("min_cosine must be between -1 and 1")
+        self.min_cosine = min_cosine
         self.top = top
+
+    def guide_catalogue(
+        self, venue: Venue, *, translated: bool = False
+    ) -> dict[tuple[str, str], set[str]]:
+        """The catalogue shares the lifetime and visibility boundary of this venue."""
+        lookup = getattr(self.index, "guide_catalogue", None)
+        if venue.index is None or lookup is None:
+            return {}
+        cache_key = ("guide_catalogue", self)
+        if cache_key not in venue.memo:
+            spaces = Anchors(by=ANCHORED_BY_PLACE, scope=None, space_ids=frozenset(venue.spaces))
+            chosen = document_filter(venue.persona, spaces)
+            catalogue: dict[tuple[str, str], set[str]] = {}
+            headings: dict[tuple[str, str], set[str]] = {}
+            for title, key, labels, alias in lookup(venue.index.name, chosen):
+                catalogue.setdefault((title, key), set()).update(labels)
+                headings.setdefault((alias, key), set()).update(labels)
+            venue.memo["guide_headings", self] = headings
+            venue.memo[cache_key] = catalogue
+        key_used = ("guide_headings", self) if translated else cache_key
+        return cast(dict[tuple[str, str], set[str]], venue.memo[key_used])
 
     def retrieve(self, venue: Venue, anchors: Anchors, query: str) -> Retrieval:
         chosen = document_filter(venue.persona, anchors)
@@ -222,7 +250,7 @@ class Retriever:
             anchors=anchors,
             filter=chosen,
             index=ref.name if ref else None,
-            semantic_ranker=self.semantic_ranker,
+            min_cosine=self.min_cosine if self.min_cosine is not None else _default_min_cosine(ref),
             top=self.top,
         )
         # No index, or nothing to anchor to: nothing is searched, so nothing is embedded.
@@ -236,63 +264,21 @@ class Retriever:
             text=query,
             filter=chosen,
             vector=embedded.vector if embedded else None,
-            top=self.top * CANDIDATES_PER_PASSAGE,
-            semantic_ranker=self.semantic_ranker,
+            top=self.top,
+            min_cosine=result.min_cosine,
         )
         hits = self.index.search(ref.name, asked)
         passed = [hit for hit in hits if chosen.matches(hit.chunk)]
         refused = len(hits) - len(passed)
 
-        # A summary's rank is its document's. The best one, if an index held two.
-        by_summary: dict[str, int] = {}
-        for hit in passed:
-            if not hit.chunk.is_evidence:
-                by_summary.setdefault(hit.chunk.document_id, hit.rank)
-        own = {hit.chunk.id: hit for hit in passed if hit.chunk.is_evidence}
-        missing = by_summary.keys() - {hit.chunk.document_id for hit in own.values()}
-        fetched: dict[str, Hit] = {}
-        if missing:
-            only = replace(chosen, roles=(ChunkRole.PASSAGE,), document_ids=frozenset(missing))
-            # A plain fetch, not a search: these passages did not match the query themselves.
-            more = self.index.search(ref.name, Query(text=None, filter=only, top=asked.top))
-            fetched = {hit.chunk.id: hit for hit in more if only.matches(hit.chunk)}
-            refused += len(more) - len(fetched)
-
-        def fused(chunk: Chunk) -> float:
-            score = 0.0
-            if chunk.id in own:
-                score += 1 / (RRF_K + own[chunk.id].rank)
-            if chunk.document_id in by_summary:
-                score += 1 / (RRF_K + by_summary[chunk.document_id])
-            return score
-
-        def order(chunk: Chunk) -> tuple[float, int, str]:
-            # Passages fetched for a summary have no rank of their own: after those that do.
-            rank = own[chunk.id].rank if chunk.id in own else len(passed) + fetched[chunk.id].rank
-            return (-fused(chunk), rank, chunk.id)
-
-        def lifted(chunk: Chunk) -> bool:
-            # Its summary matched better than it did itself, or it did not match at all.
-            summary = by_summary.get(chunk.document_id)
-            return summary is not None and (chunk.id not in own or summary < own[chunk.id].rank)
-
-        # Evidence only, whatever came back. A summary never gets past this line.
-        found = (*own.values(), *fetched.values())
-        evidence = [hit.chunk for hit in found if hit.chunk.is_evidence]
-        best = sorted(evidence, key=order)[: self.top]
         return replace(
             result,
-            passages=tuple(
-                Passage(
-                    ref=f"p{number}",
-                    rank=number,
-                    chunk=chunk,
-                    via_summary=lifted(chunk),
-                )
-                for number, chunk in enumerate(best, start=1)
-            ),
             refused=refused,
             embedding=embedded,
+            passages=tuple(
+                Passage(ref=f"p{rank}", rank=rank, chunk=hit.chunk, cosine=hit.cosine)
+                for rank, hit in enumerate(passed[: self.top], 1)
+            ),
         )
 
 
@@ -328,6 +314,7 @@ class RetrievedDocument(_Model):
     asset_ids: list[str]
     # Its document's summary ranked above the passage itself. The summary is not shown.
     via_summary: bool = False
+    cosine: float | None = None
 
 
 class DocumentsTrace(_Model):
@@ -335,7 +322,8 @@ class DocumentsTrace(_Model):
     query: str
     index: str | None
     ranking: str = "hybrid"
-    semantic_ranker: bool
+    semantic_ranker: bool = False  # compatibility with the turn contract
+    min_cosine: float | None = None
     top: int
     # What the anchors came from, and the scope they were found under.
     anchored_by: str
@@ -377,7 +365,8 @@ def trace(step: str, found: Retrieval) -> DocumentsTrace:
         step=step,
         query=found.query,
         index=found.index,
-        semantic_ranker=found.semantic_ranker,
+        ranking="hybrid" if found.embedding else "keyword",
+        min_cosine=found.min_cosine if found.embedding else None,
         top=found.top,
         anchored_by=found.anchors.by,
         scope=found.anchors.scope,
@@ -406,6 +395,7 @@ def trace(step: str, found: Retrieval) -> DocumentsTrace:
                 ),
                 asset_ids=sorted(chosen.asset_ids.intersection(passage.chunk.asset_ids)),
                 via_summary=passage.via_summary,
+                cosine=passage.cosine,
             )
             for passage in found.passages
         ],

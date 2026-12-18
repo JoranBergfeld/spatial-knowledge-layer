@@ -7,9 +7,7 @@ For each source of the corpus, build
 2. fetches the original, which is also the link check, and keeps it under
    documents/originals/. Nothing ever serves that file again.
 3. reads its text, cuts it into passages, drops the passages that are mostly OCR
-   junk, translates each passage that is not English, and writes small numbers
-   out in words. A document none of whose passages is readable is indexed by its
-   title alone, so it can still be found and named but nothing is quoted from it.
+   junk and translates non-English passages. A source with no readable body is skipped.
 4. reads a document date where the page states one and works out the clearance
    class from the anchors.
 
@@ -36,6 +34,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from importlib import resources
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +52,7 @@ from spatial_core.records import (
     ChunkRole,
     Document,
     DocumentKind,
+    Edge,
     LinkCheck,
     LinkStatus,
     Persona,
@@ -66,17 +66,19 @@ from spatial_core.search import EMBEDDING_PROMPTS
 from spatial_ingest import summaries as sac
 from spatial_ingest.corpus import AnchorSpec, Corpus, Source
 from spatial_ingest.models import PROMPT_VERSION, Models
-from spatial_ingest.rules import numbers, passages, readable, tiers
+from spatial_ingest.rules import passages, readable, tiers
 from spatial_ingest.summaries import Summary
 
 ANCHOR_RULE = "anchor-building-by-ref@1"
+SITE_RULE = "public-page-unmapped-building@1"
 RULES = (
     ANCHOR_RULE,
+    SITE_RULE,
     passages.TEXT_RULE,
     passages.CHUNK_RULE,
     readable.RULE,
     passages.DATE_RULE,
-    numbers.RULE,
+    "anchor-rooms-in-building@1",
     clearance.DOCUMENT_RULE,
 )
 
@@ -90,6 +92,21 @@ VECTORS_PART = f"{DIR}/vectors.jsonl"
 
 _USER_AGENT = "spatial-knowledge-layer-ingest (github.com/JoranBergfeld/spatial-knowledge-layer)"
 _EXTENSIONS = {"html": ".html", "pdf": ".pdf", "text": ".txt", "other": ".bin"}
+
+
+BATCH_SIZE = 32
+
+
+def atomic_write(path: Path, data: bytes) -> None:
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_bytes(data)
+    temporary.replace(path)
+
+
+def finish(bundle: Path) -> None:
+    """Published bundle parts are now the cache."""
+    for path in (bundle / DIR / ".pending").glob("*.json"):
+        path.unlink()
 
 
 class DocumentsError(Exception):
@@ -110,7 +127,7 @@ class Translation(_Stored):
     language: str
     original_text_sha256: str
     original: str
-    # As the model wrote it, before numbers-in-words.
+    # As the model wrote it.
     english: str
     deployment: str
     model: str
@@ -128,6 +145,8 @@ class Vector(_Stored):
     model: str
     input_tokens: int
     vector: tuple[float, ...]
+    batch: str | None = None
+    requested_dimensions: int | None = None
 
 
 @dataclass(frozen=True)
@@ -211,9 +230,12 @@ def _spend(
             entry[0] += 1
             entry[1] += made.input_tokens
             entry[2] += made.output_tokens
-    for vector in vectors:
+    batches: set[str] = set()
+    for vector in {v.text_sha256: v for v in vectors}.values():
         entry = used.setdefault(("embedding", vector.deployment), [0, 0, 0])
-        entry[0] += 1
+        batch = vector.batch or vector.text_sha256
+        entry[0] += int(batch not in batches)
+        batches.add(batch)
         entry[1] += vector.input_tokens
     rates = _rates()
     million = Decimal(1_000_000)
@@ -274,6 +296,28 @@ class _Snapshot:
             found = sorted(self.buildings.get(spec.building, []))
             if not found:
                 return [], f"no building numbered {spec.building}"
+            if spec.rooms:
+                matches = []
+                for name in spec.rooms:
+                    hits = [
+                        room.id
+                        for room in self.spaces.values()
+                        if room.tier.value == tiers.ROOM
+                        and any(a.id in found for a in room.ancestor_path)
+                        and name.casefold()
+                        in {v.value.casefold() for v in (room.name, room.label) if v}
+                    ]
+                    if len(hits) != 1:
+                        return [], f"no unique room {name} in building {spec.building}"
+                    matches.append(
+                        Anchor(
+                            kind=AnchorKind.SPACE,
+                            id=hits[0],
+                            provenance=ValueProvenance.DERIVED,
+                            rule="anchor-rooms-in-building@1",
+                        )
+                    )
+                return matches, None
             return [
                 Anchor(
                     kind=AnchorKind.SPACE,
@@ -316,6 +360,45 @@ class _Snapshot:
         return tuple(sorted(found))
 
 
+def public_page_sites(spaces: Iterable[Space], edges: Iterable[Edge]) -> dict[str, str]:
+    """Site secondary anchors for public guides to buildings with no mapped interior.
+
+    Never infer public access from a missing visibility row. An access tag,
+    any interior or any edge is enough to leave the existing scope alone.
+    """
+    by_id = {s.id: s for s in spaces}
+    mapped = {s.parent_id for s in by_id.values()}
+    for edge in edges:
+        mapped.update((edge.from_id, edge.to_id))
+    return {
+        s.id: s.parent_id
+        for s in by_id.values()
+        if s.tier.value == tiers.BUILDING
+        and s.clearance is None
+        and "access" not in s.attributes
+        and s.id not in mapped
+        and s.parent_id in by_id
+        and s.parent_id is not None
+        and by_id[s.parent_id].tier.value == tiers.SITE
+    }
+
+
+def page_anchors(
+    kind: DocumentKind, anchors: tuple[Anchor, ...], sites: dict[str, str]
+) -> tuple[Anchor, ...]:
+    if kind == DocumentKind.ACCESSIBILITY_PAGE and len(anchors) == 1:
+        building = anchors[0]
+        if building.rule == ANCHOR_RULE and building.id in sites:
+            site = Anchor(
+                kind=AnchorKind.SPACE,
+                id=sites[building.id],
+                provenance=ValueProvenance.DERIVED,
+                rule=SITE_RULE,
+            )
+            return tuple(sorted((building, site), key=lambda a: a.id))
+    return anchors
+
+
 def _original_name(source_id: str, kind: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", source_id).strip("_") or "source"
     return f"{safe}-{sha256(source_id)[:8]}{_EXTENSIONS[kind]}"
@@ -333,6 +416,9 @@ def ingest(
     refetch: bool = False,
     fetcher: Fetcher | None = None,
     embedding: str | None = None,
+    dimensions: int | None = None,
+    summary_prefix: bool = True,
+    edges: Iterable[Edge] | None = None,
 ) -> Ingested:
     """The corpus as documents and chunks for this snapshot.
 
@@ -344,28 +430,64 @@ def ingest(
     prompt, if it has one, goes in front of every text.
     """
     directory = bundle / DIR
+    pending = directory / ".pending"
+
+    def checkpoint(made: BaseModel) -> None:
+        pending.mkdir(parents=True, exist_ok=True)
+        data = made.model_dump_json()
+        target = pending / f"{type(made).__name__}-{sha256(data)}.json"
+        atomic_write(target, data.encode())
+
+    def cached[T: BaseModel](part: str, record: type[T]) -> list[T]:
+        rows = _read_jsonl(bundle / part, record)
+        for path in sorted(pending.glob(f"{record.__name__}-*.json")):
+            rows.append(record.model_validate_json(path.read_bytes()))
+        return rows
+
     originals = directory / ORIGINALS_DIR
     snapshot = _Snapshot(spaces, types, assets)
+    sites = public_page_sites(snapshot.spaces.values(), edges) if edges is not None else {}
 
     fetched_path = directory / FETCHED_FILE
     fetched: dict[str, dict[str, Any]] = (
         json.loads(fetched_path.read_text(encoding="utf-8")) if fetched_path.is_file() else {}
     )
+    # Checkpoint fetched originals separately. A failed refetch must not replace
+    # the published source map. Only reuse completed downloads on a normal retry.
+    downloads = pending / FETCHED_FILE
+    if not refetch and downloads.is_file():
+        fetched.update(json.loads(downloads.read_text(encoding="utf-8")))
     # Whichever deployment made them: the bundle is the record of what was said,
     # and a rebuild pointed at another deployment should not quietly redo it all.
     # A translation made under another prompt version is made again.
     known_translations = {
         (made.original_text_sha256, made.language): made
-        for made in _read_jsonl(bundle / TRANSLATIONS_PART, Translation)
+        for made in cached(TRANSLATIONS_PART, Translation)
         if made.prompt_version == PROMPT_VERSION
     }
     # Unlike a translation, a vector from another deployment is no use: one index
     # cannot hold two models' vectors. So a rebuild pointed at another embedder
     # embeds everything again, and one that names none keeps what is there.
+    stored_vectors = cached(VECTORS_PART, Vector)
+    offline = embedding is None
+    if offline and stored_vectors:
+        embedding = stored_vectors[0].deployment
+        # Do not mix an interrupted resize with the last published index.
+        dimensions = stored_vectors[0].requested_dimensions
     known_vectors = {
         vector.text_sha256: vector
-        for vector in _read_jsonl(bundle / VECTORS_PART, Vector)
-        if embedding is None or vector.deployment == embedding
+        for vector in stored_vectors
+        if vector.deployment == embedding
+        and (
+            vector.requested_dimensions == dimensions
+            and (dimensions is None or len(vector.vector) == dimensions)
+            and not (
+                not offline
+                and dimensions is None
+                and vector.batch is None
+                and embedding in EMBEDDING_PROMPTS
+            )
+        )
     }
     prompts = EMBEDDING_PROMPTS.get(embedding) if embedding else None
     client: list[Models] = []
@@ -385,7 +507,6 @@ def ingest(
     translated: list[dict[str, Any]] = []
     # How many passages readable-passage dropped, per document that lost any.
     unreadable: dict[str, int] = {}
-    by_title: list[str] = []
     kept: dict[str, dict[str, Any]] = {}
 
     for source in sorted(corpus.sources if corpus else (), key=lambda entry: entry.id):
@@ -400,11 +521,17 @@ def ingest(
             skipped.append({"id": source.id, "reason": "none of its anchors is in the snapshot"})
             continue
         anchored = tuple(anchors[key] for key in sorted(anchors))
+        if len(source.anchors) == 1:
+            anchored = page_anchors(source.kind, anchored, sites)
 
         entry = _original(
             source, fetched.get(source.id), originals, today, refetch, fetcher or fetch
         )
         kept[source.id] = entry
+        if entry["file"] and entry is not fetched.get(source.id):
+            pending.mkdir(parents=True, exist_ok=True)
+            fetched[source.id] = entry
+            atomic_write(downloads, json.dumps(fetched, sort_keys=True).encode())
         link = LinkCheck.model_validate(entry["link"])
         links.append({"document": source.id, "url": source.url, **link.model_dump(mode="json")})
         if entry["file"] is None:
@@ -439,8 +566,8 @@ def ingest(
         if len(readable_passages) < len(cut):
             unreadable[source.id] = len(cut) - len(readable_passages)
         if not readable_passages:
-            readable_passages = [(0, source.title)]
-            by_title.append(source.id)
+            skipped.append({"id": source.id, "reason": "no readable passages"})
+            continue
         cleared = clearance.document_clearance(
             source.kind, [(anchor.kind, snapshot.clearance_of(anchor)) for anchor in anchored]
         )
@@ -466,6 +593,8 @@ def ingest(
                         input_tokens=answer.input_tokens,
                         output_tokens=answer.output_tokens,
                     )
+                    checkpoint(made)
+                    known_translations[original_hash, source.language] = made
                 made = made.model_copy(update={"chunk_id": chunk_id})
                 translations.append(made)
                 served = TranslationSource(
@@ -481,7 +610,7 @@ def ingest(
                     ordinal=ordinal,
                     kind=source.kind,
                     title=source.title,
-                    text=numbers.in_words(body),
+                    text=body,
                     language=source.language,
                     url=source.url,
                     original_text_sha256=original_hash,
@@ -523,29 +652,41 @@ def ingest(
         )
 
     # A summary made under another prompt version is made again, like a translation.
-    summaries = sac.build(chunks, _read_jsonl(bundle / sac.PART, Summary), model)
+    summaries = sac.build(chunks, cached(sac.PART, Summary), model, checkpoint)
     summary_chunks = sac.chunks_of(summaries, chunks)
     summary_of = {
         document_id: summary.text for document_id, summary in sac.by_document(summaries).items()
     }
 
+    missing: dict[str, str] = {}
+    hashes = {}
     for chunk in [*chunks, *summary_chunks]:
-        text = embedded_text(chunk, summary_of.get(chunk.document_id))
+        text = embedded_text(chunk, summary_of.get(chunk.document_id) if summary_prefix else None)
         if prompts is not None:
             text = prompts.document + text
         text_hash = sha256(text)
-        stored = known_vectors.get(text_hash)
-        if stored is None:
-            embedded = model().embed(text)
+        hashes[chunk.id] = text_hash
+        if text_hash not in known_vectors:
+            missing[text_hash] = text
+    for keys in batched(missing, BATCH_SIZE):
+        results = model().embed_many([missing[key] for key in keys])
+        batch = sha256("".join(keys))
+        for key, embedded in zip(keys, results, strict=True):
             stored = Vector(
-                chunk_id=chunk.id,
-                text_sha256=text_hash,
+                chunk_id=key,
+                text_sha256=key,
                 deployment=embedded.deployment,
                 model=embedded.model,
                 input_tokens=embedded.input_tokens,
                 vector=embedded.vector,
+                batch=batch,
+                requested_dimensions=dimensions,
             )
-        vectors.append(stored.model_copy(update={"chunk_id": chunk.id}))
+            checkpoint(stored)
+            known_vectors[key] = stored
+    vectors = [
+        known_vectors[key].model_copy(update={"chunk_id": cid}) for cid, key in hashes.items()
+    ]
     sizes = sorted({len(vector.vector) for vector in vectors})
     if len(sizes) > 1:
         raise DocumentsError(f"the chunk vectors come in more than one size: {sizes}")
@@ -558,8 +699,9 @@ def ingest(
 
     if corpus is not None:
         directory.mkdir(parents=True, exist_ok=True)
-        fetched_path.write_text(
-            json.dumps(kept, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        atomic_write(
+            fetched_path,
+            (json.dumps(kept, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode(),
         )
 
     summary = {
@@ -581,18 +723,17 @@ def ingest(
         # Sources the corpus lists and this snapshot does not hold, each with why.
         "skipped": skipped,
         "dropped_anchors": dropped,
-        # Passages readable-passage dropped as OCR junk, per document, and the
-        # documents left with none that are indexed by their title instead.
+        # Passages dropped as OCR junk, per document.
         "unreadable_passages": {
             "dropped": sum(unreadable.values()),
             "by_document": dict(sorted(unreadable.items())),
-            "indexed_by_title": by_title,
         },
         # Every source asked for, with whether it answered and the day build asked.
         "links": links,
         "offline": sum(1 for link_ in links if link_["status"] == LinkStatus.OFFLINE.value),
         "translations": translated,
         "summaries": sac.manifest(summaries),
+        "summary_prefix": summary_prefix,
         "embedding": (_embedding(served_by[0][0], served_by[0][1], sizes[0]) if vectors else None),
         "originals": {
             source_id: entry["sha256"] for source_id, entry in sorted(kept.items()) if entry["file"]
@@ -644,9 +785,9 @@ def _original(
         kind = passages.kind_of(content, content_type)
     except passages.UnreadableSource:
         kind = "other"
-    name = _original_name(source.id, kind)
+    name = _original_name(source.id + "-" + hashlib.sha256(content).hexdigest()[:16], kind)
     originals.mkdir(parents=True, exist_ok=True)
-    (originals / name).write_bytes(content)
+    atomic_write(originals / name, content)
     return {
         "url": source.url,
         "file": name,

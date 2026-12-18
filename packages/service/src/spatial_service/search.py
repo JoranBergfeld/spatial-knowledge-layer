@@ -1,33 +1,9 @@
-"""The service's side of the search index: querying it, and embedding the query.
-
-Postgres runs it as one statement: the filter first, then a keyword ranking over
-the words column and an exact cosine ranking over the vectors, fused with RRF.
-The keyword half is ts_rank over English stems, which is not BM25: it has no
-idea how rare a word is. There is no semantic ranker, so that switch does nothing.
-
-Azure AI Search runs the keyword search and the vector search and fuses them with
-RRF itself, when a request carries both. The filter goes in the same request, so
-it cuts the chunks down before anything is ranked. The semantic ranker is one
-more field on the request, and off unless the configuration turns it on.
-
-The query is embedded by whatever embedded the snapshot's chunks: the Azure
-deployment the manifest names, or, when the environment sets
-SPATIAL_EMBEDDING_BASE_URL and the manifest names SPATIAL_EMBEDDING_MODEL, that
-OpenAI-compatible /v1 server. A snapshot from before the switch embeds with
-Azure, which only works while its deployment is there. Prod's is gone.
-
-Which index client the service gets comes from the environment, like ingestion's:
-Azure AI Search when AZURE_SEARCH_ENDPOINT is set, else the stand-in directory
-named by SPATIAL_SEARCH_DIR, else the tables in the service's own database.
-
-The Azure client was only ever run against the bench's service. The request shape
-is from the REST reference (api-version 2024-07-01).
-"""
+"""Postgres hybrid search and query embedding clients."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -38,119 +14,28 @@ from psycopg.rows import dict_row
 
 from spatial_core.records import Chunk
 from spatial_core.search import (
+    GUIDE_LABEL,
     RRF_K,
     SEARCH_DIR_ENV,
-    SEMANTIC_CONFIGURATION,
     Filter,
+    GuideEntry,
     Hit,
     LocalIndex,
     Query,
     SearchQueries,
+    guide_alias,
 )
 from spatial_core.stores import SEARCH_SCHEMA
 from spatial_service.retrieval import Embedded, Embedder, RetrievalUnavailable
 
-ENDPOINT_ENV = "AZURE_SEARCH_ENDPOINT"
-API_KEY_ENV = "AZURE_SEARCH_API_KEY"
-API_VERSION = "2024-07-01"
 # The same names build reads (spatial_ingest.models), for the same server.
 EMBEDDING_BASE_URL_ENV = "SPATIAL_EMBEDDING_BASE_URL"
 EMBEDDING_API_KEY_ENV = "SPATIAL_EMBEDDING_API_KEY"
 EMBEDDING_MODEL_ENV = "SPATIAL_EMBEDDING_MODEL"
-VECTOR_FIELD = "vector"
 # How many neighbours the vector half hands to the fusion.
 _NEIGHBOURS = 50
-# How many keyword matches go to the fusion, at most. Azure's default for hybrid.
+# How many keyword matches go to the fusion, at most.
 _KEYWORD_RECALL = 1000
-# Splits the values of a search.in list. No id has one in it.
-_DELIMITER = "|"
-
-
-def _in(field: str, values: Collection[str]) -> str:
-    listed = sorted(values)
-    if any(_DELIMITER in value for value in listed):
-        raise ValueError(f"a {field} value has a {_DELIMITER!r} in it, which the filter splits on")
-    joined = _DELIMITER.join(listed).replace("'", "''")
-    return f"search.in({field}, '{joined}', '{_DELIMITER}')"
-
-
-def odata(chosen: Filter) -> str:
-    """A Filter as the OData the index takes. Says what Filter.matches says, no more."""
-    anchors = [
-        f"{field}/any(x: {_in('x', values)})"
-        for field, values in (
-            ("space_ids", chosen.space_ids),
-            ("asset_type_ids", chosen.asset_type_ids),
-            ("asset_ids", chosen.asset_ids),
-        )
-        if values
-    ]
-    clauses = [
-        _in("role", [role.value for role in chosen.roles]),
-        _in("clearance_class", [persona.value for persona in chosen.clearance_classes]),
-        f"({' or '.join(anchors)})",
-    ]
-    if chosen.document_ids:
-        clauses.append(_in("document_id", chosen.document_ids))
-    return " and ".join(clauses)
-
-
-class AzureSearch:
-    def __init__(
-        self,
-        *,
-        endpoint: str,
-        api_key: str,
-        timeout_seconds: float = 30,
-        transport: httpx.BaseTransport | None = None,
-    ) -> None:
-        self._client = httpx.Client(
-            base_url=endpoint.rstrip("/"),
-            params={"api-version": API_VERSION},
-            headers={"api-key": api_key},
-            timeout=timeout_seconds,
-            transport=transport,
-        )
-
-    def search(self, name: str, query: Query) -> list[Hit]:
-        if not query.filter.anchored:
-            return []
-        body: dict[str, Any] = {
-            # "*" matches everything: a fetch by filter, with nothing to rank by.
-            "search": query.text if query.text is not None else "*",
-            "searchFields": "title,text",
-            "filter": odata(query.filter),
-            "select": ",".join(Chunk.model_fields),
-            "top": query.top,
-        }
-        if query.vector is not None:
-            body["vectorQueries"] = [
-                {
-                    "kind": "vector",
-                    "vector": list(query.vector),
-                    "fields": VECTOR_FIELD,
-                    "k": _NEIGHBOURS,
-                }
-            ]
-        elif query.text is None:
-            body["orderby"] = "id asc"
-        if query.semantic_ranker and query.text is not None:
-            body["queryType"] = "semantic"
-            body["semanticConfiguration"] = SEMANTIC_CONFIGURATION
-        try:
-            response = self._client.post(f"/indexes/{name}/docs/search", json=body)
-            response.raise_for_status()
-            rows = response.json()["value"]
-            return [
-                Hit(
-                    chunk=Chunk.model_validate({f: row.get(f) for f in Chunk.model_fields}),
-                    rank=rank,
-                    score=float(row.get("@search.rerankerScore") or row.get("@search.score") or 0),
-                )
-                for rank, row in enumerate(rows, start=1)
-            ]
-        except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
-            raise RetrievalUnavailable(f"search on {name} failed: {error!r}") from error
 
 
 def where(chosen: Filter) -> tuple[sql.Composable, dict[str, Any]]:
@@ -177,7 +62,7 @@ def where(chosen: Filter) -> tuple[sql.Composable, dict[str, Any]]:
 
 
 def keywords(text: str) -> str:
-    """The words of a question as a tsquery that any one of them matches, as Azure's "any" does."""
+    """The words of a question as a tsquery that any one of them matches."""
     # Letters and digits only, so nothing in a question can be tsquery syntax.
     words = dict.fromkeys(re.findall(r"[^\W_]+", text.casefold()))
     return " | ".join(words)
@@ -188,6 +73,26 @@ class PostgresSearch:
 
     def __init__(self, database_url: str) -> None:
         self._url = database_url
+
+    def guide_catalogue(self, name: str, chosen: Filter) -> list[GuideEntry]:
+        """Return only visible titles, anchors and field names, never field values."""
+        passes, params = where(chosen)
+        params["label"] = GUIDE_LABEL
+        statement = sql.SQL(
+            "SELECT title, space, ARRAY(SELECT m[1]"
+            " FROM regexp_matches(text, %(label)s, 'g') AS r(m)), split_part(text, chr(10), 1)"
+            " FROM {table} CROSS JOIN unnest(space_ids) AS a(space)"
+            " WHERE kind = 'accessibility-page' AND {passes} AND space = ANY(%(spaces)s)"
+            " ORDER BY 1, 2, 3"
+        ).format(table=sql.Identifier(SEARCH_SCHEMA, name), passes=passes)
+        try:
+            with psycopg.connect(self._url, options="-c default_transaction_read_only=on") as conn:
+                return [
+                    (title, key, labels, guide_alias(title, heading))
+                    for title, key, labels, heading in conn.execute(statement, params)
+                ]
+        except psycopg.Error as error:
+            raise RetrievalUnavailable(f"guide catalogue on {name} failed: {error!r}") from error
 
     def search(self, name: str, query: Query) -> list[Hit]:
         if not query.filter.anchored:
@@ -217,24 +122,32 @@ class PostgresSearch:
             params |= {
                 "vector": "[" + ",".join(repr(float(x)) for x in query.vector) + "]",
                 "neighbours": _NEIGHBOURS,
+                "minimum": query.min_cosine,
             }
             rankings.append(
                 sql.SQL(
                     "(SELECT id, row_number() OVER"
                     " (ORDER BY embedding <=> %(vector)s::vector, id) AS position"
-                    " FROM {table} WHERE {passes} ORDER BY position LIMIT %(neighbours)s)"
+                    " FROM {table} WHERE {passes}"
+                    " AND 1 - (embedding <=> %(vector)s::vector) >= %(minimum)s"
+                    " ORDER BY position LIMIT %(neighbours)s)"
                 ).format(table=table, passes=passes)
             )
         if not rankings:
             return []
         statement = sql.SQL(
-            "SELECT {columns}, fused.score FROM"
+            "SELECT {columns}, fused.score, {cosine} AS cosine FROM"
             " (SELECT id, sum(1.0 / (%(rrf_k)s + position)) AS score"
             " FROM ({rankings}) ranked GROUP BY id) fused"
             " JOIN {table} chunk USING (id)"
             " ORDER BY fused.score DESC, id LIMIT %(top)s"
         ).format(
             columns=columns,
+            cosine=sql.SQL(
+                "1 - (chunk.embedding <=> %(vector)s::vector)"
+                if query.vector is not None
+                else "NULL"
+            ),
             rankings=sql.SQL(" UNION ALL ").join(rankings),
             table=table,
         )
@@ -253,6 +166,7 @@ class PostgresSearch:
                     chunk=Chunk.model_validate({f: row[f] for f in Chunk.model_fields}),
                     rank=rank,
                     score=float(row["score"]),
+                    cosine=row.get("cosine"),
                 )
                 for rank, row in enumerate(rows, start=1)
             ]
@@ -370,10 +284,6 @@ def embedder_from_env(
 
 def from_env(env: Mapping[str, str], database_url: str) -> SearchQueries:
     """The index the service searches. The service's own database unless told otherwise."""
-    if env.get(ENDPOINT_ENV):
-        if not env.get(API_KEY_ENV):
-            raise ValueError(f"{ENDPOINT_ENV} is set, so set {API_KEY_ENV} too")
-        return AzureSearch(endpoint=env[ENDPOINT_ENV], api_key=env[API_KEY_ENV])
     if env.get(SEARCH_DIR_ENV):
         return LocalIndex(Path(env[SEARCH_DIR_ENV]))
     return PostgresSearch(database_url)

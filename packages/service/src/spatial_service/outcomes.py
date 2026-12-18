@@ -85,11 +85,11 @@ ABSTAIN = {
     AbstentionCause.STEP_DEPENDENT_QUESTION: (
         "That needs one answer before the next question can be asked. Ask them one at a time."
     ),
-    AbstentionCause.UNSUPPORTED_QUESTION: "I can't answer that kind of question yet.",
+    AbstentionCause.UNSUPPORTED_QUESTION: "I don't have enough information to answer that.",
     AbstentionCause.PLAN_REJECTED: "I couldn't work out how to answer that.",
     AbstentionCause.COMPOSITION_REJECTED: "I found the place but couldn't word the answer.",
     AbstentionCause.NO_DOCUMENT: "I don't know of a document about that.",
-    AbstentionCause.UNGROUNDED: ("I found documents but couldn't tie an answer to what they say."),
+    AbstentionCause.UNGROUNDED: "I couldn't verify that from the documents I found.",
     AbstentionCause.NOTHING_RECORDED: "I can't answer that from what is recorded.",
     AbstentionCause.NOTHING_REFERRED_TO: "I don't know what that refers to.",
     AbstentionCause.NO_ROUTE: "There is no route on the mapped graph for this persona.",
@@ -98,6 +98,8 @@ ABSTAIN = {
 }
 # What a step that found nothing makes of the turn, by its tool.
 NOTHING_FOUND = {
+    "inspect": AbstentionCause.NOTHING_RECORDED,
+    "retrieve_documents": AbstentionCause.NO_DOCUMENT,
     "resolve_place": AbstentionCause.NO_SUCH_PLACE,
     "resolve_asset_type": AbstentionCause.NO_SUCH_ASSET_TYPE,
     "aggregate": AbstentionCause.NOTHING_AT_SCALE_LEVEL,
@@ -193,10 +195,10 @@ class OpenTurn:
             recovery=self.recovery,
         )
 
-    def abstain(self, cause: AbstentionCause) -> Turn:
+    def abstain(self, cause: AbstentionCause, *, explanation: str | None = None) -> Turn:
         return self.finish(
             TurnKind.ABSTENTION,
-            [Segment(text=ABSTAIN[cause], citations=[])],
+            [Segment(text=explanation or ABSTAIN[cause], citations=[])],
             cause=cause,
             state=self.next(),
         )
@@ -330,6 +332,8 @@ def clarify(
     # Asked again, the candidates are still from the turn that first offered them.
     pending = Pending(mention=mention, candidates=list(ids), kind=kind, turn=asked or turn.number)
     text = CLARIFY_ASSET if kind is MentionKind.ASSET else CLARIFY
+    if kind is MentionKind.PLACE and mention == "lecture hall":
+        text = "Which lecture hall do you mean? You can give its name."
     return turn.finish(
         TurnKind.CLARIFICATION,
         [Segment(text=text, citations=citations)],

@@ -345,3 +345,15 @@ def test_maintenance_tasks_reads_assets_and_nothing_else() -> None:
     assert rejected.value.reasons == [
         "step s2 reads s1, which produces places, not assets or asset"
     ]
+
+
+def test_interval_question_includes_the_plan_and_its_provenance():
+    result = ask(
+        "staff", "How often are lights serviced?", jobs_of(kind="Light Fixture B1"), lead_in
+    )
+    [line] = [s for s in result["segments"] if "Generated plan" in s["text"]]
+    [task] = result["maintenance"]["tasks"]
+    assert task["name"] in line["text"]
+    assert f"{task['frequency']} {task['frequency_unit']}" in line["text"]
+    assert line["citations"][0]["type_id"] == fixture.LIGHT_B1
+    assert line["citations"][0]["basis"] == fixture.BASIS

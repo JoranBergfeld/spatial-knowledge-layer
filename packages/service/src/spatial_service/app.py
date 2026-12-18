@@ -35,13 +35,10 @@ Configuration is from the environment:
                                      queries for snapshots whose chunks SPATIAL_EMBEDDING_MODEL
                                      embedded, with SPATIAL_EMBEDDING_API_KEY. Any other
                                      snapshot's queries go to the Azure resource
-    AZURE_SEARCH_ENDPOINT            optional: the Azure AI Search service the snapshots'
-                                     indexes are in, with AZURE_SEARCH_API_KEY
-    SPATIAL_SEARCH_DIR               optional: the stand-in index directory, when no
-                                     Azure service is named. With neither, the indexes
-                                     are tables in the service's own database.
-    SPATIAL_SEMANTIC_RANKER          optional: "on" reranks retrieved passages with
-                                     Azure's semantic ranker. Off by default.
+    SPATIAL_SEARCH_DIR               stand-in index for tests, defaults to Postgres
+    SPATIAL_MIN_COSINE               optional override for the snapshot's vector cutoff
+    SPATIAL_KEYWORD_ONLY             skip query embeddings for evaluation
+    SPATIAL_TARGETED_RECOVERY_ONLY   on by default, off permits one general retry
     SPATIAL_EVAL_SNAPSHOT            optional: the file an evaluation run wrote its eval
                                      snapshot to. Unset or not there yet, /eval says so.
 """
@@ -70,7 +67,6 @@ from spatial_service.turn import TurnService
 from spatial_service.turn_models import Turn, TurnKind, TurnRefused, TurnRequest
 from spatial_service.venue_facts import VenueFacts
 
-SEMANTIC_RANKER_ENV = "SPATIAL_SEMANTIC_RANKER"
 LLM_BASE_URL_ENV = "SPATIAL_LLM_BASE_URL"
 LLM_API_KEY_ENV = "SPATIAL_LLM_API_KEY"
 _ON = ("on", "true", "1", "yes")
@@ -90,10 +86,12 @@ class Settings:
     composition_deployment: str
     timeout_seconds: float
     tree_node_cap: int = NODE_CAP
-    semantic_ranker: bool = False
+    min_cosine: float | None = None
+    keyword_only: bool = False
     # An OpenAI-compatible /v1 server for planning and composition, in place of Azure.
     llm_base_url: str | None = None
     llm_api_key: str = ""
+    targeted_recovery_only: bool = True
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> Settings:
@@ -109,6 +107,15 @@ class Settings:
         missing = [name for name in required if not env.get(name)]
         if missing:
             raise ConfigError(f"set {', '.join(missing)}")
+        try:
+            minimum = float(env["SPATIAL_MIN_COSINE"]) if "SPATIAL_MIN_COSINE" in env else None
+        except ValueError as error:
+            raise ConfigError("SPATIAL_MIN_COSINE must be a number between -1 and 1") from error
+        if minimum is not None and not -1 <= minimum <= 1:
+            raise ConfigError("SPATIAL_MIN_COSINE must be between -1 and 1")
+        targeted = env.get("SPATIAL_TARGETED_RECOVERY_ONLY", "on").strip().lower()
+        if targeted not in (*_ON, "off", "false", "0", "no"):
+            raise ConfigError("SPATIAL_TARGETED_RECOVERY_ONLY must be on or off")
         settings = cls(
             database_url=env["SPATIAL_SERVICE_DATABASE_URL"],
             endpoint=env.get("AZURE_OPENAI_ENDPOINT", ""),
@@ -118,7 +125,9 @@ class Settings:
             composition_deployment=env["SPATIAL_COMPOSITION_DEPLOYMENT"],
             timeout_seconds=float(env.get("SPATIAL_LLM_TIMEOUT_SECONDS", "30")),
             tree_node_cap=int(env.get("SPATIAL_TREE_NODE_CAP", str(NODE_CAP))),
-            semantic_ranker=env.get(SEMANTIC_RANKER_ENV, "off").strip().lower() in _ON,
+            min_cosine=minimum,
+            keyword_only=env.get("SPATIAL_KEYWORD_ONLY", "off").strip().lower() in _ON,
+            targeted_recovery_only=targeted in _ON,
             llm_base_url=llm_base_url,
             llm_api_key=env.get(LLM_API_KEY_ENV, ""),
         )
@@ -153,7 +162,13 @@ def chat_llm(settings: Settings) -> Llm:
                 timeout=settings.timeout_seconds,
                 max_retries=1,
             )
-        return Deployment(name, OpenAIChatCompletionClient(model=name, async_client=client))
+        # Request greedy decoding on the local server. Some Azure deployments
+        # only accept the provider default, so leave their sampling options unset.
+        return Deployment(
+            name,
+            OpenAIChatCompletionClient(model=name, async_client=client),
+            temperature=0.0 if settings.llm_base_url else None,
+        )
 
     return Llm(
         planning=deployment(settings.planning_deployment),
@@ -167,6 +182,8 @@ def documents_from_env(settings: Settings, env: Mapping[str, str] = os.environ) 
         index = search.from_env(env, settings.database_url)
     except ValueError as error:
         raise ConfigError(str(error)) from error
+    if settings.keyword_only:
+        return Retriever(index)
     try:
         embedder = search.embedder_from_env(
             env,
@@ -177,7 +194,7 @@ def documents_from_env(settings: Settings, env: Mapping[str, str] = os.environ) 
         )
     except ValueError as error:
         raise ConfigError(str(error)) from error
-    return Retriever(index, embedder, semantic_ranker=settings.semantic_ranker)
+    return Retriever(index, embedder, min_cosine=settings.min_cosine)
 
 
 def create_app(
@@ -188,8 +205,15 @@ def create_app(
     tree_node_cap: int = NODE_CAP,
     documents: Documents | None = None,
     evaluation: Path | None = None,
+    targeted_recovery_only: bool = True,
 ) -> FastAPI:
-    service = TurnService(store, llm, tree_node_cap, documents=documents)
+    service = TurnService(
+        store,
+        llm,
+        tree_node_cap,
+        documents=documents,
+        targeted_recovery_only=targeted_recovery_only,
+    )
     recorder = recorder or Metrics()
     app = FastAPI(title="spatial-knowledge-layer")
 
@@ -279,6 +303,7 @@ def main() -> None:
                 recorder,
                 tree_node_cap=settings.tree_node_cap,
                 documents=documents_from_env(settings),
+                targeted_recovery_only=settings.targeted_recovery_only,
                 evaluation=_eval_snapshot(os.environ),
             ),
             host=os.environ.get("SPATIAL_SERVICE_HOST", "127.0.0.1"),

@@ -61,7 +61,11 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_120.php",
       "anchors": [
         {
-          "building": "10.50"
+          "building": "10.50",
+          "rooms": [
+            "Bauingenieure - Großer Hörsaal",
+            "Bauingenieure - Kleiner Hörsaal"
+          ]
         }
       ]
     },
@@ -85,7 +89,11 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_122.php",
       "anchors": [
         {
-          "building": "10.81"
+          "building": "10.81",
+          "rooms": [
+            "Hörsaal 59",
+            "Hörsaal 62"
+          ]
         }
       ]
     },
@@ -97,7 +105,10 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_124.php",
       "anchors": [
         {
-          "building": "10.91"
+          "building": "10.91",
+          "rooms": [
+            "Redtenbacher Hörsaal"
+          ]
         }
       ]
     },
@@ -109,7 +120,10 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_125.php",
       "anchors": [
         {
-          "building": "10.91"
+          "building": "10.91",
+          "rooms": [
+            "Mittlerer Hörsaal"
+          ]
         }
       ]
     },
@@ -121,7 +135,11 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_126.php",
       "anchors": [
         {
-          "building": "10.91"
+          "building": "10.91",
+          "rooms": [
+            "Grashof-Hörsaal",
+            "Oberer Hörsaal"
+          ]
         }
       ]
     },
@@ -133,7 +151,10 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_127.php",
       "anchors": [
         {
-          "building": "11.10"
+          "building": "11.10",
+          "rooms": [
+            "Engelbert-Arnold-Hörsaal"
+          ]
         }
       ]
     },
@@ -145,7 +166,10 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_128.php",
       "anchors": [
         {
-          "building": "11.10"
+          "building": "11.10",
+          "rooms": [
+            "Kleiner Hörsaal"
+          ]
         }
       ]
     },
@@ -169,7 +193,10 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_130.php",
       "anchors": [
         {
-          "building": "11.40"
+          "building": "11.40",
+          "rooms": [
+            "Tulla-Hörsaal"
+          ]
         }
       ]
     },
@@ -265,7 +292,10 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_138.php",
       "anchors": [
         {
-          "building": "30.10"
+          "building": "30.10",
+          "rooms": [
+            "Nachrichtentechnik (NTI)-Hörsaal"
+          ]
         }
       ]
     },
@@ -277,7 +307,10 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_139.php",
       "anchors": [
         {
-          "building": "30.21"
+          "building": "30.21",
+          "rooms": [
+            "Gerthsen-Hörsaal"
+          ]
         }
       ]
     },
@@ -289,7 +322,10 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_140.php",
       "anchors": [
         {
-          "building": "30.22"
+          "building": "30.22",
+          "rooms": [
+            "Lehmann-Hörsaal"
+          ]
         }
       ]
     },
@@ -301,7 +337,10 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_141.php",
       "anchors": [
         {
-          "building": "30.22"
+          "building": "30.22",
+          "rooms": [
+            "Gaede-Hörsaal"
+          ]
         }
       ]
     },
@@ -313,7 +352,10 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_142.php",
       "anchors": [
         {
-          "building": "30.33"
+          "building": "30.33",
+          "rooms": [
+            "MTI-Hörsaal"
+          ]
         }
       ]
     },
@@ -337,7 +379,10 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_144.php",
       "anchors": [
         {
-          "building": "30.35"
+          "building": "30.35",
+          "rooms": [
+            "Hochspannungs-Technik-Hörsaal"
+          ]
         }
       ]
     },
@@ -349,7 +394,11 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_145.php",
       "anchors": [
         {
-          "building": "30.41"
+          "building": "30.41",
+          "rooms": [
+            "Chemie Hörsaal I",
+            "Chemie Hörsaal II"
+          ]
         }
       ]
     },
@@ -361,7 +410,11 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_146.php",
       "anchors": [
         {
-          "building": "30.41"
+          "building": "30.41",
+          "rooms": [
+            "Chemie Hörsaal III",
+            "Rudolf Criegee Hörsaal"
+          ]
         }
       ]
     },
@@ -409,7 +462,10 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_150.php",
       "anchors": [
         {
-          "building": "50.35"
+          "building": "50.35",
+          "rooms": [
+            "Hörsaal am Fasanengarten"
+          ]
         }
       ]
     },
@@ -433,7 +489,10 @@
       "url": "https://www.studiumundbehinderung.kit.edu/76_407.php",
       "anchors": [
         {
-          "building": "50.34"
+          "building": "50.34",
+          "rooms": [
+            "Multimedia-Hörsaal"
+          ]
         }
       ]
     }

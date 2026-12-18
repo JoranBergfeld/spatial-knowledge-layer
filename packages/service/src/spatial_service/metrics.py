@@ -33,7 +33,7 @@ from collections.abc import Mapping
 
 from opentelemetry.metrics import MeterProvider, NoOpMeterProvider
 
-from spatial_service.recovery import RecoveryOutcome
+from spatial_service.llm import Purpose
 from spatial_service.turn_models import AbstentionCause, Turn, TurnKind
 
 LABELS = ("shape", "persona", "turn_kind", "snapshot")
@@ -73,7 +73,10 @@ class Metrics:
     def record(self, turn: Turn) -> None:
         attributes = labels(turn)
         self._turns.add(1, attributes)
-        if turn.recovery is not RecoveryOutcome.NOT_NEEDED:
+        # A local field correction also produces a second plan, without a model call.
+        if turn.trace.unavailable == Purpose.RECOVERY or any(
+            call.purpose is Purpose.RECOVERY for call in turn.llm_calls
+        ):
             self._repair_calls.add(1, attributes)
         if attributes["turn_kind"] == COVERAGE_GAP:
             self._coverage_gaps.add(1, attributes)

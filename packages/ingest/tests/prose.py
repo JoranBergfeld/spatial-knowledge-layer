@@ -76,14 +76,7 @@ GAEDE_TRANSLATED = (
     "Open from 7:30\n"
     "Microport system: Channel 2, frequency 37.1 MHz"
 )
-# And what the chunk says once numbers-in-words has run.
-GAEDE_ENGLISH = (
-    "50.34 Gaede Lecture Hall\n\n"
-    "Floor: second upper floor\n"
-    "Access to the lecture hall: via two steps, ramp 90 cm wide\n"
-    "Open from seven thirty\n"
-    "Microport system: Channel 2, frequency 37.1 MHz"
-)
+GAEDE_ENGLISH = GAEDE_TRANSLATED
 BAU_GERMAN = "10.50 Großer Hs\n\nZugang ins Gebäude: ja"
 BAU_ENGLISH = "10.50 Large Lecture Hall\n\nAccess to the building: yes"
 TRANSLATIONS = {GAEDE_GERMAN: GAEDE_TRANSLATED, BAU_GERMAN: BAU_ENGLISH}

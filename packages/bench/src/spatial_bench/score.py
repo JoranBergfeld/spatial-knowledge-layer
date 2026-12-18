@@ -26,8 +26,7 @@ The numbers check reads each number in a segment and looks for it among the fact
 the segment cites: a count, a route's seconds, its metres. Names and quoted spans
 are taken out first, since a room label has digits that count nothing. It reads
 the fact's number and not its wording, so "3 generated" is held to a count of 3.
-The composer is not allowed to write a digit, so every one came out of a
-placeholder, and a number written out as a word by the model would get past this.
+Numeric excerpts are checked against the source by the service.
 It does not go back to the trace: that a cited count is what the tools counted
 is the tools stage's to say, by exact match on ids and totals.
 """
@@ -92,7 +91,7 @@ class Scored:
     # None when the question is after no document.
     recall_at_5: float | None
     reciprocal_rank: float | None
-    # The same with the semantic ranker on, when the run compared it.
+    # The same with the summary fusion on, when the run compared it.
     reranked_recall_at_5: float | None
     # None when the turn composed no answer.
     numbers: bool | None

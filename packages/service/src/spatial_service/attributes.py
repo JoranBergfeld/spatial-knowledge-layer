@@ -28,15 +28,18 @@ question and is never part of the catalogue.
 from __future__ import annotations
 
 import datetime
+import operator
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict
 
-from spatial_core.records import Asset, Value
+from spatial_core.records import Asset, Space, Value
 from spatial_service.places import Venue
-from spatial_service.plan import DATED, Filter, FilterTest
+from spatial_service.plan import DATED, Filter, FilterTest, Inspect, Predicate
 
 INSTALLED = "installation_date"
 SERVICE_EVENT = "service_event"
@@ -169,6 +172,82 @@ def check_filters(venue: Venue, filters: Sequence[Filter]) -> list[str]:
                 f"the dates are {listed}"
             )
     return reasons
+
+
+_SPACE_FIELDS = ("name", "ref", "levels", "tier")
+_NUMERIC = {"lt": operator.lt, "le": operator.le, "gt": operator.gt, "ge": operator.ge}
+_NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
+
+
+def space_fields(venue: Venue) -> list[str]:
+    """Only fields that occur on visible records, including parsed map properties."""
+    fields = {key for space in venue.spaces.values() for key in space.attributes}
+    for key in _SPACE_FIELDS:
+        if any(getattr(space, key) is not None for space in venue.spaces.values()):
+            fields.add(key)
+    return sorted(fields)
+
+
+TYPE_FIELDS = (
+    "manufacturer",
+    "model",
+    "warranty_parts_years",
+    "warranty_labor_years",
+    "expected_life_years",
+)
+
+
+def asset_fields(venue: Venue) -> list[str]:
+    """Visible output columns. Type specifications are not instance filters."""
+    fields = set(catalogue(venue).attributes)
+    for key in TYPE_FIELDS:
+        if any(getattr(t, key) is not None for t in venue.asset_types.values()):
+            fields.add(key)
+    return sorted(fields)
+
+
+def check_inspect(venue: Venue, step: Inspect) -> list[str]:
+    known = asset_fields(venue) if step.assets else space_fields(venue)
+    keys = set(step.fields)
+    if step.assets:
+        # These two readings are defined by the service even on snapshots with
+        # no history. Allow an empty read, never a filter on an absent field.
+        keys.difference_update((SERVICE_EVENT, SERVICE_DUE))
+    keys.update(p.field for p in step.where)
+    errors = [f"unknown property {key!r}" for key in sorted(keys.difference(known))]
+    for predicate in step.where:
+        if predicate.op in _NUMERIC and not _NUMBER.fullmatch(predicate.value or ""):
+            errors.append("numeric comparisons need a plain number")
+    return errors
+
+
+def property_value(venue: Venue, record: Space | Asset, key: str) -> Value | None:
+    if isinstance(record, Space):
+        if key in _SPACE_FIELDS:
+            value: Value | None = getattr(record, key)
+            return value
+    elif key == SERVICE_EVENT:
+        return _latest_event(venue, record)
+    elif key == SERVICE_DUE:
+        due = service_due(venue, record)
+        return Value.derived(due.value, SERVICE_DUE_RULE) if due else None
+    return record.attributes.get(key)
+
+
+def matches(value: Value | None, predicate: Predicate) -> bool:
+    if predicate.op == "missing":
+        return value is None
+    if value is None or predicate.op == "recorded":
+        return value is not None
+    assert predicate.value is not None
+    actual = value.value.strip()
+    if predicate.op == "eq":
+        options = actual.split(";") if predicate.field == "levels" else [actual]
+        return any(v.strip().casefold() == predicate.value.strip().casefold() for v in options)
+    # Never discard units or coerce a missing or ambiguous measurement to zero.
+    return bool(_NUMBER.fullmatch(actual)) and _NUMERIC[predicate.op](
+        Decimal(actual), Decimal(predicate.value)
+    )
 
 
 @dataclass(frozen=True)

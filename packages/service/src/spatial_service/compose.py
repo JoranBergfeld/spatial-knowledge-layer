@@ -1,20 +1,8 @@
 """Composition: the answer in words, with every number and room label filled in from facts.
 
-The composing model never sees a label, a name or a number. It is given facts by
-reference ({f1}, {f2}, ...) with what kind each is, and writes segments that name
-things only through those placeholders, each citing the facts it rests on. The host
-checks what comes back and fills the placeholders from the facts. Output carrying a
-digit is rejected, whatever it says: a number the model typed is a number nobody
-checked.
-
-The facts and their placeholders are in facts.py. Checking a draft and filling
-it in is grounding.py. This is the answers: one builder per question shape.
-
-Each answer builder also says which facts the answer has to name. An answer that
-leaves one out is rejected too.
-
-To add an answer: build its facts with Facts, return an Answer with the payload
-the composer reads, and give the turn an instruction for the shape (instructions.py).
+Builders create typed facts, references and required groups for render.py.
+Only the question and retrieved passages are sent to the document composer.
+The host validates required references and fills placeholders in grounding.py.
 """
 
 from __future__ import annotations
@@ -25,6 +13,7 @@ from typing import Any
 
 from spatial_core.records import Asset, Space
 from spatial_service.assets import Aggregation, ScopeResult, Tally
+from spatial_service.attributes import TYPE_FIELDS, property_value
 from spatial_service.facts import (
     ANY_ASSETS,
     Answer,
@@ -35,9 +24,10 @@ from spatial_service.facts import (
     Row,
 )
 from spatial_service.grounding import CompositionRejected, ground
-from spatial_service.maintenance import Jobs
+from spatial_service.maintenance import TASK_CAP, Jobs, asks_interval
 from spatial_service.nearest import Nearest
 from spatial_service.places import Venue, label
+from spatial_service.plan import CapacityCalculation, Inspect
 from spatial_service.retrieval import Retrieval
 from spatial_service.routes import Found, Routed
 
@@ -57,12 +47,187 @@ __all__ = [
     "location",
     "maintenance",
     "place_documents",
+    "properties",
     "proximity",
     "route",
 ]
 
 # How many rows an answer spells out. The rest are counted, not named.
 ROW_CAP = 12
+
+
+def _margin(capacity: int, people: int) -> str:
+    if capacity < people:
+        return f"short by {people - capacity}"
+    if capacity == people:
+        return "fits exactly"
+    return f"fits with {capacity - people} to spare"
+
+
+def _capacity_result(
+    venue: Venue, calculation: CapacityCalculation, ids: tuple[str, ...], seats: list[int]
+) -> tuple[str | None, str | None]:
+    """The computed statement and the sole fitting place, when there is one."""
+    people = calculation.people
+    if calculation.operation == "total":
+        total = sum(seats)
+        result = f"Combined capacity: {total}"
+        if people is not None:
+            result += f". For {people} people, {_margin(total, people)}"
+        return result, None
+    assert people is not None
+    if calculation.operation == "trips":
+        if not seats[0]:
+            return None, None
+        loads = (people + seats[0] - 1) // seats[0]
+        return f"Minimum trips for {people} people by capacity: {loads}", None
+    fits = [key for key, size in zip(ids, seats, strict=True) if size >= people]
+    result = f"For {people} people, " + ", ".join(
+        f"{label(venue.spaces[key])} {_margin(size, people)}"
+        for key, size in zip(ids, seats, strict=True)
+    )
+    return result, fits[0] if len(fits) == 1 else None
+
+
+def properties(venue: Venue, step: Inspect, ids: tuple[str, ...]) -> Answer:
+    """Each displayed cell belongs to one source record, even on a comparison."""
+    facts = Facts()
+    rows: list[list[str]] = []
+    fields = list(dict.fromkeys([*step.fields, *(p.field for p in step.where)]))
+    recorded = False
+    # Report shared specifications once, citing the type that actually carries them.
+    # An individual reading always takes precedence over a type default.
+    if step.assets and ids and not step.where and set(fields) <= set(TYPE_FIELDS):
+        types = {venue.assets[i].type_id for i in ids}
+        kind = venue.asset_types.get(next(iter(types))) if len(types) == 1 else None
+        if (
+            kind
+            and all(getattr(kind, f) is not None for f in fields)
+            and not any(field in venue.assets[i].attributes for i in ids for field in fields)
+        ):
+            row = [facts.asset_type(kind)]
+            for field in fields:
+                spec = getattr(kind, field)
+                prefix = "Generated type" if kind.record_provenance.value == "seed" else "Type"
+                text = f"{prefix} {field.replace('_', ' ')}: {spec.value}"
+                row.append(
+                    facts.condition(
+                        text,
+                        Citation(
+                            kind=FactKind.CONDITION,
+                            attribute=field,
+                            label=text,
+                            type_id=kind.id,
+                            record_provenance=kind.record_provenance.value,
+                            provenance=spec.provenance.value,
+                            rule=spec.rule,
+                            basis=spec.basis,
+                        ),
+                    )
+                )
+            return Answer(
+                facts.items,
+                {
+                    "properties": [row],
+                    "recorded": True,
+                    "selected": None,
+                    "more": None,
+                    "comparisons": [],
+                    "duplicates": False,
+                },
+                required=[f.ref for f in facts.items],
+            )
+    for key in ids[:ROW_CAP]:
+        subject: Space | Asset = venue.assets[key] if step.assets else venue.spaces[key]
+        row = [facts.asset(subject) if isinstance(subject, Asset) else facts.place(subject)]
+        for field in fields:
+            value = property_value(venue, subject, field)
+            recorded |= value is not None
+            text = f"{field.replace('_', ' ')}: {value.value if value else 'not recorded'}"
+            row.append(
+                facts.condition(
+                    text,
+                    Citation(
+                        kind=FactKind.CONDITION,
+                        attribute=field,
+                        label=text,
+                        space_id=subject.id if isinstance(subject, Space) else subject.space_id,
+                        asset_id=subject.id if isinstance(subject, Asset) else None,
+                        record_provenance=subject.record_provenance.value,
+                        provenance=value.provenance.value if value else None,
+                        rule=value.rule if value else None,
+                        basis=value.basis if value else None,
+                    ),
+                )
+            )
+        rows.append(row)
+    comparisons: list[tuple[str | list[str], list[str]]] = []
+    selected = None
+    if len(step.subjects) > 1 or step.calculate:
+        for index, field in enumerate(fields, start=1):
+            values = [property_value(venue, venue.spaces[i], field) for i in ids]
+            data = [v.value for v in values if v is not None]
+            if len(data) != len(ids):
+                continue
+            refs = [row[index] for row in rows]
+            if field == "levels" and len(step.subjects) > 1:
+                shared = set.intersection(*(set(v.split(";")) for v in data))
+                text = "Common levels: " + (
+                    ", ".join(v for v in data[0].split(";") if v in shared) or "none"
+                )
+                comparisons.append(
+                    (
+                        facts.condition(
+                            text,
+                            Citation(
+                                kind=FactKind.CONDITION,
+                                attribute=field,
+                                label=text,
+                                provenance="derived",
+                                rule="shared-levels@1",
+                            ),
+                        ),
+                        refs,
+                    )
+                )
+            elif field == "capacity" and all(
+                v.isascii() and v.isdigit() and len(v) <= 9 for v in data
+            ):
+                seats = list(map(int, data))
+                if step.calculate:
+                    if len(ids) != len(step.subjects):
+                        continue
+                    result, selected = _capacity_result(venue, step.calculate, ids, seats)
+                    if result:
+                        derived = facts.condition(
+                            result,
+                            Citation(
+                                kind=FactKind.CONDITION,
+                                attribute="capacity",
+                                label=result,
+                                provenance="derived",
+                                rule=f"capacity-{step.calculate.operation}@1",
+                            ),
+                        )
+                        comparisons.append((derived, [*refs, *(row[0] for row in rows)]))
+                    continue
+                winners = [
+                    row[0] for row, size in zip(rows, seats, strict=True) if size == max(seats)
+                ]
+                comparisons.append((winners, refs))
+    more = facts.number(len(ids) - ROW_CAP) if len(ids) > ROW_CAP else None
+    return Answer(
+        facts.items,
+        {
+            "properties": rows,
+            "recorded": recorded,
+            "selected": selected,
+            "more": more,
+            "comparisons": comparisons,
+            "duplicates": len(step.subjects) == 1 and len(rows) > 1,
+        },
+        required=[f.ref for f in facts.items],
+    )
 
 
 def location(venue: Venue, question: str, subject: Space) -> Answer:
@@ -74,7 +239,6 @@ def location(venue: Venue, question: str, subject: Space) -> Answer:
     payload = {
         "question": question,
         "subject": facts.items[0].ref,
-        "facts": [{"ref": f.ref, "tier": f.told["tier"]} for f in facts.items],
     }
     return Answer(facts.items, payload, required=[facts.items[0].ref])
 
@@ -90,9 +254,8 @@ def asset_location(venue: Venue, question: str, asset: Asset) -> Answer:
     payload = {
         "question": question,
         "shape": "asset-location",
+        "position_missing": asset.position is None,
         "subject": subject,
-        "required": [subject],
-        "facts": facts.told(),
     }
     return Answer(facts.items, payload, required=[subject])
 
@@ -148,20 +311,16 @@ def containment(venue: Venue, question: str, found: ScopeResult) -> Answer:
         together.append(counts)
     payload["rows"] = told_rows
     if len(nameable) > ROW_CAP:
-        payload["more_rows"] = facts.number(len(nameable) - ROW_CAP, about="rows left out")
+        payload["more_rows"] = facts.number(len(nameable) - ROW_CAP)
     unlabelled = Tally.of(a for r in rows if r.label is None for a in grouped[r.space_id or ""])
     if unlabelled.total:
         payload["in_spaces_with_no_label"] = facts.counts(unlabelled, noun=noun)
         together.append(payload["in_spaces_with_no_label"])
     unplaced = sum(1 for asset in assets if asset.position is None)
     if unplaced:
-        payload["position_not_recorded"] = facts.number(
-            unplaced, about="assets whose position is not recorded", space_id=found.scope
-        )
+        payload["position_not_recorded"] = facts.number(unplaced, space_id=found.scope)
 
     required = [*([scope] if scope else []), *total]
-    payload["required"] = required
-    payload["facts"] = facts.told()
     return Answer(facts.items, payload, required, together, rows)
 
 
@@ -226,11 +385,9 @@ def aggregation(venue: Venue, question: str, found: ScopeResult, counted: Aggreg
         required = list(total)
     required += gap_refs
     if len(nameable) > ROW_CAP:
-        payload["more_rows"] = facts.number(len(nameable) - ROW_CAP, about="rows left out")
+        payload["more_rows"] = facts.number(len(nameable) - ROW_CAP)
     if len(gaps) > ROW_CAP:
-        payload["more_no_recorded_installations"] = facts.number(
-            len(gaps) - ROW_CAP, about="more spaces with no recorded installations"
-        )
+        payload["more_no_recorded_installations"] = facts.number(len(gaps) - ROW_CAP)
         required.append(payload["more_no_recorded_installations"])
     unlabelled = Tally(
         sum(r.tally.sourced for r in rows if r.label is None),
@@ -240,8 +397,6 @@ def aggregation(venue: Venue, question: str, found: ScopeResult, counted: Aggreg
         payload["in_spaces_with_no_label"] = facts.counts(unlabelled, noun=noun)
         together.append(payload["in_spaces_with_no_label"])
 
-    payload["required"] = required
-    payload["facts"] = facts.told()
     return Answer(facts.items, payload, required, together, rows)
 
 
@@ -258,13 +413,23 @@ def asset_documents(
     return replace(base, payload=payload, passages=retrieved.passages)
 
 
-def place_documents(venue: Venue, question: str, subject: Space, retrieved: Retrieval) -> Answer:
+def place_documents(
+    venue: Venue,
+    question: str,
+    subject: Space,
+    retrieved: Retrieval,
+    inspection: Inspect | None = None,
+) -> Answer:
     """The place a question is about, and what was retrieved for it."""
-    base = location(venue, question, subject)
+    base = (
+        location(venue, question, subject)
+        if inspection is None
+        else properties(venue, inspection, (subject.id,))
+    )
     payload = {
         **base.payload,
         "shape": "place-document",
-        "required": base.required,
+        "question": question,
         "passages": _told_passages(retrieved),
     }
     return replace(base, payload=payload, passages=retrieved.passages)
@@ -320,8 +485,6 @@ def route(venue: Venue, question: str, runs: Sequence[Routed]) -> Answer:
         "question": question,
         "shape": "route",
         "routes": told,
-        "required": required,
-        "facts": facts.told(),
     }
     return Answer(facts.items, payload, required)
 
@@ -371,16 +534,14 @@ def proximity(venue: Venue, question: str, near: Nearest) -> Answer:
         payload["shared"] = _place(venue, facts, near.shared)
         if payload["shared"]:
             required.append(payload["shared"])
-    payload["required"] = required
-    payload["facts"] = facts.told()
     return Answer(facts.items, payload, required, together, rows)
 
 
 def maintenance(venue: Venue, question: str, found: ScopeResult, jobs: Jobs) -> Answer:
     """The assets asked about, how many planned jobs each type has, and the same kit nearby.
 
-    The jobs themselves are not facts: they go out as rows of a table (maintenance.py).
-    The answer is the lead-in to it.
+    A frequency request also needs the interval from the same visible task rows.
+    A planned job provides no evidence that the work actually happened.
     """
     facts = Facts()
     assets = [venue.assets[i] for i in found.ids]
@@ -407,15 +568,44 @@ def maintenance(venue: Venue, question: str, found: ScopeResult, jobs: Jobs) -> 
         "jobs": with_jobs,
         "no_jobs": [],
     }
+    if asks_interval(question):
+        payload["intervals"] = []
+        for task in jobs.tasks[:TASK_CAP]:
+            generated = task.record_provenance.value == "seed"
+            source = "Generated plan" if generated else "Recorded plan"
+            unit = task.frequency_unit.value
+            if (
+                task.frequency.value.isdigit()
+                and int(task.frequency.value) > 1
+                and unit in {"day", "week", "month", "year", "hour"}
+            ):
+                unit += "s"
+            text = (
+                f"{source} for {venue.asset_types[task.type_id].name.value}, "
+                f"{task.name.value} — interval {task.frequency.value} {unit}"
+            )
+            ref = facts.condition(
+                text,
+                Citation(
+                    kind=FactKind.CONDITION,
+                    type_id=task.type_id,
+                    attribute="frequency",
+                    label=text,
+                    record_provenance=task.record_provenance.value,
+                    provenance=task.frequency.provenance.value,
+                    rule=task.frequency.rule,
+                    basis=task.frequency.basis,
+                ),
+            )
+            required.append(ref)
+            payload["intervals"].append(ref)
     # Types the question named are named back. Whatever else a place holds is only
     # counted: the main mechanical room has dozens of types with no job.
     listed = jobs.without[:ROW_CAP] if found.types is not None else ()
     payload["no_jobs"] = [facts.asset_type(venue.asset_types[i]) for i in listed]
     required += payload["no_jobs"]
     if len(jobs.without) > len(listed):
-        payload["more_no_jobs"] = facts.number(
-            len(jobs.without) - len(listed), about="more types with no planned maintenance"
-        )
+        payload["more_no_jobs"] = facts.number(len(jobs.without) - len(listed))
         required.append(payload["more_no_jobs"])
     if jobs.nearby is not None:
         building = facts.place(venue.spaces[jobs.nearby.building])
@@ -438,8 +628,6 @@ def maintenance(venue: Venue, question: str, found: ScopeResult, jobs: Jobs) -> 
         Row(Tally.of(members), type_id=type_id, label=venue.asset_types[type_id].name.value)
         for type_id, members in sorted(grouped.items())
     ]
-    payload["required"] = required
-    payload["facts"] = facts.told()
     return Answer(facts.items, payload, required, together, breakdown)
 
 

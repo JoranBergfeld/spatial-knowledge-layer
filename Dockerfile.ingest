@@ -7,7 +7,6 @@
 #         -e SPATIAL_COMPOSITION_DEPLOYMENT -e SPATIAL_EMBEDDING_BASE_URL #         -e SPATIAL_EMBEDDING_API_KEY -e SPATIAL_EMBEDDING_MODEL -e SPATIAL_EMBEDDING_DIMENSIONS \
 #         <image> build --date 2026-09-15 --out /bundles
 #     docker run --rm -v "$PWD/bundles:/bundles" -e SPATIAL_DATABASE_URL \
-#         -e AZURE_SEARCH_ENDPOINT -e AZURE_SEARCH_API_KEY \
 #         <image> load --date 2026-09-15 --out /bundles
 #
 # Built and pushed to GHCR by .github/workflows/publish-ingest-image.yml.

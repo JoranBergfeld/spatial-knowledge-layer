@@ -2,8 +2,7 @@
 
 Load and promote write to the layer's database, named by --database-url or the
 SPATIAL_DATABASE_URL environment variable. Ingestion holds those credentials; the
-service never does. Load also writes the search index, which it finds through
-AZURE_SEARCH_ENDPOINT and AZURE_SEARCH_API_KEY. Build translates and embeds, and
+service never does. Load writes the search table in the same database. Build
 finds its models through the variables the service uses: SPATIAL_LLM_* and
 SPATIAL_EMBEDDING_* for /v1 servers (the Spark), AZURE_OPENAI_* for the rest.
 """
@@ -59,6 +58,11 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     build_cmd = commands.add_parser("build", help="build a snapshot bundle from pinned inputs")
+    build_cmd.add_argument(
+        "--no-summary-prefix",
+        action="store_true",
+        help="embed passages with their title only, for comparison",
+    )
     build_cmd.add_argument("--date", required=True, type=_date, help="the snapshot date")
     build_cmd.add_argument(
         "--venue", default="kit-campus-sued", help="a built-in venue, or a venue .json file"
@@ -176,6 +180,7 @@ def _build_handover(args: argparse.Namespace, definition: Definition) -> int:
             out=args.out,
             handover=args.handover,
             refetch_documents=args.refetch_documents,
+            summary_prefix=not args.no_summary_prefix,
         )
     except _HANDOVER_ERRORS as error:
         print(f"ingest build failed: {error}", file=sys.stderr)
@@ -226,6 +231,7 @@ def _build(args: argparse.Namespace) -> int:
             inventory_file=args.inventory,
             corpus_file=args.documents,
             refetch_documents=args.refetch_documents,
+            summary_prefix=not args.no_summary_prefix,
         )
     except (
         BuildError,

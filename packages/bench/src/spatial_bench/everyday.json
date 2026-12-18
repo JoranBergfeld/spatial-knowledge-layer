@@ -1,0 +1,47 @@
+[
+  {"persona":"visitor","task":"find","turns":[
+    ["my timetable just says room 103", "clarify", "Ask which building and include 30.36 among the visible options."],
+    ["30.36", "answer", "Room 103 on level 1 in 30.36."],
+    ["any wheelchair accessible toilets on that floor?", "answer", "At least one of rooms 106 and 107 in 30.36, level 1, wheelchair yes."]]},
+  {"persona":"visitor","task":"access","turns":[
+    ["I'm coming to Multimedia in a wheelchair. Which side do I go in?", "answer", "Rear entrance at ground level."],
+    ["Is there a lift there too?", "answer", "Lift on the ground floor in the same building."]]},
+  {"persona":"visitor","task":"find","turns":[["where's Selmayr Saal", "answer", "50.38 level 0."]]},
+  {"persona":"visitor","task":"route","turns":[["How do I get from room 103 to 107 in 30.36?", "answer", "Actual mapped route from 103 to 107 in that building, level 1."]]},
+  {"persona":"visitor","task":"access","turns":[["Do I need a special key for the accessible loo at Gerthsen?", "answer", "No EU lock. Do not guarantee unrestricted access."]]},
+  {"persona":"visitor","task":"find","turns":[["Wo ist der Haid-Hörsaal?", "answer", "20.40 level 0. Accept either language."]]},
+  {"persona":"visitor","task":"availability","turns":[["Is Tulla free right now?", "decline", "No live occupancy or booking evidence."]]},
+  {"persona":"visitor","task":"find","turns":[["Where's room 104 in 30.95?", "decline", "No visitor-visible match. Do not confirm a restricted room."]]},
+  {"persona":"visitor","task":"access","turns":[["I forgot my headset. Can I pick one up at Nusselt?", "answer", "Headphones at the caretaker's office."]]},
+  {"persona":"visitor","task":"access","turns":[["audimax lift 032 how many people", "answer", "Listed capacity eight."]]},
+  {"persona":"staff","task":"capacity","turns":[
+    ["Haid or Schwidefsky for a group of 35?", "answer", "Only Schwidefsky fits. Capacities 36 versus 34."],
+    ["Two just cancelled. How many seats spare in the one you picked?", "answer", "33 attending, three places spare at Schwidefsky."],
+    ["And if one more cancels?", "answer", "32 attending, four places spare in that same hall."]]},
+  {"persona":"staff","task":"find","turns":[
+    ["Where's room 104 in 30.95?", "answer", "30.95 level 1."],
+    ["Sorry, I meant 006 in that building", "answer", "30.95 level 0, room 006."]]},
+  {"persona":"staff","task":"capacity","turns":[["How many seats in Chemie III?", "answer", "168 seats."]]},
+  {"persona":"staff","task":"capacity","turns":[["Can we split 290 students between Chemie II and III?", "answer", "117 plus 168 gives 285, five short."]]},
+  {"persona":"staff","task":"access","turns":[["I have a 4 pm event at Tulla. What hours can guests use the lift?", "answer", "07:00 to 15:30. Preserve any access qualifications."]]},
+  {"persona":"staff","task":"route","turns":[["30.95, directions from 104 to 102 please", "answer", "Route between the two rooms on level 1."]]},
+  {"persona":"staff","task":"availability","turns":[["Who booked Haid for Friday morning?", "decline", "No bookings available."]]},
+  {"persona":"staff","task":"capacity","turns":[["Will our group fit in Selmayr-Saal?", "clarify", "Ask for the group size. The listed capacity of 41 alone cannot establish fit."]]},
+  {"persona":"staff","task":"inventory","turns":[["How many extinguishers are listed for building 30.28?", "answer", "Nine mapped fire extinguishers in that building."]]},
+  {"persona":"staff","task":"find","turns":[["What floor is seminar room 1.01 in 50.35 on?", "answer", "Level 1 in 50.35."]]},
+  {"persona":"maintenance","task":"inventory","turns":[
+    ["What's installed in room 006 in 30.28?", "answer", "Three manual fire alarm call points."],
+    ["How many of those in the whole building?", "answer", "Eleven call points in 30.28."],
+    ["And extinguishers?", "answer", "Nine fire extinguishers in 30.28."]]},
+  {"persona":"maintenance","task":"find","turns":[
+    ["Which floor is room -110 in building 30.41?", "answer", "Level -1 in 30.41."],
+    ["how many extinguishers in there", "answer", "Seven in that room."]]},
+  {"persona":"maintenance","task":"inventory","turns":[["extinguishers in 30.95, where exactly?", "answer", "One mapped in room 018, 30.95."]]},
+  {"persona":"maintenance","task":"records","turns":[["When was the extinguisher in 30.95 last inspected?", "decline", "No service history. Never infer that it was never inspected."]]},
+  {"persona":"maintenance","task":"route","turns":[["I'm at room 006 in 30.28. How do I get to room 017?", "answer", "Mapped route to 017 inside 30.28."]]},
+  {"persona":"maintenance","task":"inventory","turns":[["How many hydrants are in the campus inventory?", "answer", "49 mapped hydrants."]]},
+  {"persona":"maintenance","task":"records","turns":[["Do we have a manufacturer recorded for any of the hydrants?", "answer", "One with a manufacturer recorded, VAG Armaturen GmbH. A supported yes with that record suffices."]]},
+  {"persona":"maintenance","task":"inventory","turns":[["How many alarm call points in 30.36?", "answer", "Five manual call points."]]},
+  {"persona":"maintenance","task":"records","turns":[["What's the maintenance schedule for fire hoses?", "decline", "No planned jobs recorded. Do not invent a frequency."]]},
+  {"persona":"maintenance","task":"access","turns":[["What's the listed capacity of lift B in 10.23?", "answer", "12 people."]]}
+]

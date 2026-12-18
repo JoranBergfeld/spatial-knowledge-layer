@@ -22,6 +22,7 @@ from spatial_service.plan import (
     STEP_CAP,
     STEPS,
     AssetsInScope,
+    Inspect,
     Plan,
     QuestionShape,
     ResolvePlace,
@@ -39,6 +40,7 @@ PRODUCES = {
     "resolve_asset_type": "asset-types",
     "assets_in_scope": "assets",
     "aggregate": "groups",
+    "inspect": "properties",
     "retrieve_documents": "passages",
     # A route reads one asset as where to go, a nearest step as where to be near.
     "resolve_asset": "asset",
@@ -50,6 +52,7 @@ PRODUCES = {
 
 # The tool a shape's last step calls: the one whose result is the answer.
 ENDS_IN = {
+    QuestionShape.PROPERTIES: "inspect",
     QuestionShape.PLACE_LOCATION: "resolve_place",
     QuestionShape.ASSET_CONTAINMENT: "assets_in_scope",
     QuestionShape.ASSET_AGGREGATION: "aggregate",
@@ -65,7 +68,7 @@ ENDS_IN = {
 # What a document shape's retrieval is anchored by: what the step it reads produces.
 ANCHORED_BY = {
     QuestionShape.ASSET_DOCUMENT: ("assets", "asset"),
-    QuestionShape.PLACE_DOCUMENT: ("places",),
+    QuestionShape.PLACE_DOCUMENT: ("places", "properties"),
 }
 
 
@@ -176,6 +179,34 @@ def check(plan: Plan) -> list[str]:
         )
 
     last = plan.steps[-1] if plan.steps else None
+    for inspection in (s for s in plan.steps if isinstance(s, Inspect)):
+        if inspection is not last:
+            if not (
+                isinstance(last, RetrieveDocuments)
+                and last.anchors.step == inspection.id
+                and len(inspection.subjects) == 1
+                and not (
+                    inspection.where
+                    or inspection.assets
+                    or inspection.scope
+                    or inspection.calculate
+                )
+            ):
+                reasons.append("a combined lookup needs exactly one named place")
+        if calc := inspection.calculate:
+            if not inspection.subjects or "capacity" not in inspection.fields:
+                reasons.append("capacity calculations need named subjects and capacity")
+            if calc.operation != "total" and calc.people is None:
+                reasons.append("provide the group size for fit or trips")
+            if calc.operation == "trips" and len(inspection.subjects) != 1:
+                reasons.append("trips needs one capacity")
+    if isinstance(last, Inspect):
+        if last.assets and (last.subjects or last.scope):
+            reasons.append("choose assets or places")
+        if last.subjects and (last.scope or last.where):
+            reasons.append("compare all subjects without filtering them")
+        if not (last.subjects or last.assets or last.where):
+            reasons.append("a space search needs a predicate")
     if isinstance(last, RetrieveDocuments) and plan.shape in ANCHORED_BY:
         anchored = {step.id: PRODUCES[step.tool] for step in plan.steps}.get(last.anchors.step)
         wanted = ANCHORED_BY[plan.shape]

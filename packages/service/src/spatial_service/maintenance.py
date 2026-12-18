@@ -22,6 +22,7 @@ Clinic's "n/a" stays "n/a". At most TASK_CAP rows. The trace says how many were 
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -71,6 +72,13 @@ class Jobs:
     # The types asked about with no job on record.
     without: tuple[str, ...]
     nearby: Nearby | None
+
+
+def asks_interval(question: str) -> bool:
+    return bool(
+        re.search(r"\b(?:maintenance|service[ds]?|servicing|inspections?)\b", question, re.I)
+        and re.search(r"\b(?:how often|intervals?|frequency|schedule)\b", question, re.I)
+    )
 
 
 def maintenance_tasks(venue: Venue, found: ScopeResult) -> Jobs:

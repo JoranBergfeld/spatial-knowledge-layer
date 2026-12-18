@@ -1,0 +1,2 @@
+packages/ingest/tests/handover_fixture/*.ifc text eol=lf
+packages/ingest/tests/handover_fixture/ocr/*.txt text eol=lf

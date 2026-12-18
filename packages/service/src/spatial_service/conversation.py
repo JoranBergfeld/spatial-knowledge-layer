@@ -6,6 +6,7 @@ and hands back the new one. What the state holds:
     questions     the text of earlier questions, oldest first. Never an answer: a
                   composed answer comes from facts the state already holds by id
     place         the last place a turn resolved
+    party         the group size for an immediately preceding room choice or fit question
     asset_types   the last asset types a turn asked for
     assets        the assets the last asset answer rested on, when they are few
                   enough to point at (ASSET_CARRY_CAP). An answer over more holds none
@@ -37,7 +38,7 @@ Nothing held, or an ordinal past the last candidate, is nothing referred to.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -93,6 +94,15 @@ class Carried(_Model):
     args: dict[str, Any] = {}
 
 
+class Party(_Model):
+    """User-supplied headcount for the selected space. None awaits a numerical reply."""
+
+    people: int | None = Field(default=None, ge=1, le=1_000_000, strict=True)
+
+
+Missing = Literal["origin", "arrival-time", "group-size"]
+
+
 class ConversationState(_Model):
     """What a conversation carries from one turn to the next. The client holds it."""
 
@@ -101,6 +111,10 @@ class ConversationState(_Model):
     turns: int = 0
     questions: list[Annotated[str, Field(max_length=500)]] = Field(default=[], max_length=20)
     place: str | None = None
+    # A title, never authority to read a page. Rebind it against the current venue.
+    guide: str | None = Field(default=None, max_length=200, exclude_if=lambda value: value is None)
+    awaiting: Missing | None = Field(default=None, exclude_if=lambda value: value is None)
+    party: Party | None = Field(default=None, exclude_if=lambda value: value is None)
     asset_types: list[str] = []
     assets: list[str] = []
     since: dict[str, int] = {}
@@ -144,6 +158,10 @@ def own(state: ConversationState, venue: Venue) -> ConversationState:
     return state.model_copy(
         update={
             **held,
+            "party": state.party
+            if held["place"] and state.since.get("place") is not None
+            else None,
+            "guide": state.guide if held["place"] else None,
             "questions": state.questions[-QUESTIONS_KEPT:],
             "since": {slot: n for slot, n in state.since.items() if held.get(slot)},
             "constraints": [c for c in state.constraints if _all_seen(venue, c)],
@@ -171,6 +189,9 @@ def advance(state: ConversationState, question: str, **update: Any) -> Conversat
             "turns": turn,
             "questions": [*state.questions, question][-QUESTIONS_KEPT:],
             "pending": None,
+            "awaiting": None,
+            "party": state.party if "place" not in update else None,
+            "guide": None if "place" in update else state.guide,
             **update,
             "since": since,
         }
@@ -200,10 +221,19 @@ def offered(venue: Venue, pending: Pending) -> list[str]:
 def told(state: ConversationState, venue: Venue) -> dict[str, Any]:
     """What the planner hears of the conversation so far. Names, never ids. Empty at the start."""
     said: dict[str, Any] = {}
+    if state.awaiting:
+        said["awaiting"] = state.awaiting
     if state.questions:
         said["earlier_questions"] = state.questions
     if state.place is not None:
         said["place"] = name(venue, MentionKind.PLACE, state.place)
+        said["within"] = [
+            s.label.value
+            for s in venue.ancestors(venue.spaces[state.place])
+            if s.label and s.tier.value in ("floor", "building")
+        ]
+    if state.party:
+        said["party_size"] = state.party.people
     if state.assets:
         said["assets"] = [name(venue, MentionKind.ASSET, i) for i in state.assets]
     if state.asset_types:
@@ -246,6 +276,15 @@ def resolve(
     ) -> Referred:
         turn = state.since.get(slot) if slot else None
         return Referred(outcome, kind, ids, refers.to, turn=turn, through=through)
+
+    if refers.to in (FollowUpTarget.BUILDING, FollowUpTarget.FLOOR):
+        if wanted is not MentionKind.PLACE or not state.place:
+            return came_to(Outcome.NONE)
+        selected = venue.spaces[state.place]
+        for space in (selected, *venue.ancestors(selected)):
+            if space.tier.value == refers.to.value and space.label:
+                return came_to(Outcome.RESOLVED, (space.id,), "place")
+        return came_to(Outcome.NONE)
 
     if wanted is MentionKind.PLACE:
         if state.place is None:

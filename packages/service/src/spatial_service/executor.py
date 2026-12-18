@@ -27,6 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from spatial_core.records import Asset, Space
 from spatial_service.assets import (
     Aggregation,
     ScopeResult,
@@ -37,7 +38,7 @@ from spatial_service.assets import (
     resolve_asset_type,
     the_asset,
 )
-from spatial_service.attributes import check_filters
+from spatial_service.attributes import check_filters, check_inspect, matches, property_value
 from spatial_service.conversation import HOW, ConversationState, Referred, resolve
 from spatial_service.maintenance import Jobs, maintenance_tasks
 from spatial_service.nearest import Nearest as NearestFound
@@ -52,6 +53,7 @@ from spatial_service.places import (
 from spatial_service.plan import (
     Aggregate,
     AssetsInScope,
+    Inspect,
     MaintenanceTasks,
     Mention,
     Nearest,
@@ -165,9 +167,31 @@ def execute(
             result = _run(step, mentions, venue, done)
         results.append(result)
         if result.outcome is not Outcome.RESOLVED:
-            break
+            # Co-located records with exactly the same room address cannot
+            # be distinguished by asking for the same label again. Show each
+            # record only for a single inspection, never select one as a place.
+            last = plan.steps[-1]
+            if not _same_room_records(venue, last, result):
+                break
         done[step.id] = result
     return Execution(tuple(results))
+
+
+def _same_room_records(venue: Venue, last: Step, result: StepResult) -> bool:
+    if (
+        not isinstance(last, Inspect)
+        or len(last.subjects) != 1
+        or last.subjects[0].step != result.step
+        or result.outcome is not Outcome.AMBIGUOUS
+        or result.referred is not None
+        or not result.matched == len(result.ids) > 1
+    ):
+        return False
+    rooms = [venue.spaces[key] for key in result.ids]
+    return (
+        all(s.tier.value == "room" and s.ref and s.label for s in rooms)
+        and len({(s.parent_id, s.label, s.ref, s.levels) for s in rooms}) == 1
+    )
 
 
 def _problems(step: Step, mentions: dict[str, Mention], venue: Venue) -> list[str]:
@@ -189,6 +213,8 @@ def _problems(step: Step, mentions: dict[str, Mention], venue: Venue) -> list[st
         return check_arguments(mentions[step.mention].text)
     if isinstance(step, ResolveAssetType):
         return check_type_arguments(mentions[step.mention].text)
+    if isinstance(step, Inspect):
+        return check_inspect(venue, step)
     if isinstance(step, Aggregate):
         return check_tier(venue, step.by)
     if isinstance(step, RetrieveDocuments):
@@ -240,6 +266,27 @@ def _run(
         return _result(
             step, mentions, Outcome.RESOLVED, found.ids, matched=len(found.ids), found=found
         )
+    if isinstance(step, Inspect):
+        records: list[Space | Asset]
+        if step.assets:
+            records = [venue.assets[i] for i in done[step.assets.step].ids]
+        elif step.subjects:
+            records = [venue.spaces[i] for ref in step.subjects for i in done[ref.step].ids]
+        else:
+            scope = done[step.scope.step].ids[0] if step.scope else None
+            records = [
+                s
+                for s in venue.spaces.values()
+                if s.label and (scope is None or any(a.id == scope for a in s.ancestor_path))
+            ]
+        ids = tuple(
+            record.id
+            for record in records
+            if all(matches(property_value(venue, record, p.field), p) for p in step.where)
+        )
+        if not ids or len(set(ids)) != len(ids):
+            return _result(step, mentions, Outcome.NONE)
+        return _result(step, mentions, Outcome.RESOLVED, ids, matched=len(ids))
     if isinstance(step, PlacesMatching):
         fitting = places_matching(venue, mentions[step.mention].text)
         return _result(
@@ -310,6 +357,8 @@ def _retrieve(
 ) -> StepResult:
     """The passages anchored to what an earlier step found. None at all is a trigger."""
     source = done[step.anchors.step]
+    if source.tool == "inspect" and len(source.ids) != 1:
+        return _result(step, mentions, Outcome.NONE)
     found_assets = source.found
     if source.tool == "resolve_asset":
         # The one asset a follow-up points at, read as the assets step it stands in for.

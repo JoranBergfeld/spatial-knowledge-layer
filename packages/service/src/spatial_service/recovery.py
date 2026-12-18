@@ -1,16 +1,16 @@
 """Recovery: the one second chance a plan gets, and only on a typed trigger.
 
-A trigger is something the model got wrong that a second plan could fix:
+By default only malformed arguments limited to unknown output fields get a repair.
+When general replanning is enabled, these triggers can also get a second plan:
 
     plan-invalid          the plan failed validation: it does not parse, breaks the
                           step cap, repeats an id, leaves a step feeding nothing
     unbound-reference     a reference in the plan names nothing it can bind to: a
                           step resolving a mention the plan lacks, a step reading one
                           that is not earlier or whose output it cannot take
-    empty-retrieval       document retrieval returned nothing, for whatever reason:
-                          no document there, none within clearance, nothing to
-                          anchor to. The reason is never given.
     malformed-arguments   a tool rejected its arguments before looking anything up
+
+The trace also records empty-retrieval. It ends the turn without a retry.
 
 Outcomes that are answers are never triggers, and never buy a model call: nothing
 the persona can see matching (which covers a place beyond clearance), several
@@ -51,7 +51,7 @@ class Trigger(_Model):
 class RecoveryOutcome(StrEnum):
     """Per turn, so the repair rate is a count over turns."""
 
-    # The first plan ran without a trigger.
+    # No second attempt was made, including when policy skipped a retry.
     NOT_NEEDED = "not-needed"
     # The first plan raised a trigger and the second ran its steps without one.
     REPAIRED = "repaired"

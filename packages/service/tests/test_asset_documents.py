@@ -131,7 +131,7 @@ def test_asking_for_a_manual_beyond_clearance_is_asking_for_one_that_does_not_ex
 def test_a_type_anchored_manual_comes_only_through_a_visible_asset_of_that_type() -> None:
     # Seminarraum Nord has a B1 light and no Q4. Both manuals are a visitor's to read.
     nord = ask("visitor", "Manuals for Seminarraum Nord?", page("servicing", "Seminarraum Nord"))
-    stairs = ask("visitor", "Manuals for the Treppenhaus?", page("servicing", "Treppenhaus"))
+    stairs = ask("visitor", "Manuals for the Treppenhaus?", page("starter", "Treppenhaus"))
 
     assert retrieved(nord) == [B1]
     assert retrieved(stairs) == [Q4]
@@ -140,8 +140,12 @@ def test_a_type_anchored_manual_comes_only_through_a_visible_asset_of_that_type(
 def test_a_document_tied_to_the_scope_only_by_something_unseen_is_not_retrieved() -> None:
     # The note hangs on a light in a staff room of 50.34. It is visitor class, and
     # 50.34 is on its ancestor path, but a visitor cannot see the light.
-    visitor = ask("visitor", "Service notes for 50.34?", page("service note ballast", "50.34"))
-    staff = ask("staff", "Service notes for 50.34?", page("service note ballast", "50.34"))
+    visitor = ask(
+        "visitor", "Service notes for 50.34?", page("service note ballast servicing", "50.34")
+    )
+    staff = ask(
+        "staff", "Service notes for 50.34?", page("service note ballast servicing", "50.34")
+    )
 
     assert "note:l8#0" not in retrieved(visitor)
     assert retrieved(staff)[0] == "note:l8#0"
@@ -152,7 +156,7 @@ def test_a_document_tied_to_the_scope_only_by_something_unseen_is_not_retrieved(
 # --- facts and passages -------------------------------------------------------------------
 
 
-def test_facts_and_passages_reach_composition_as_two_lists() -> None:
+def test_only_the_question_and_passages_reach_composition() -> None:
     shown: list[dict[str, Any]] = []
     seen: list[str] = []
 
@@ -166,8 +170,7 @@ def test_facts_and_passages_reach_composition_as_two_lists() -> None:
     assert payload["passages"] == [
         {"ref": "p1", "kind": "manual", "title": "Panelboard P1 manual", "text": papers.P1_TEXT}
     ]
-    # A fact is a reference and a kind. No value, and no score next to either list.
-    assert all(set(fact) <= {"ref", "kind", "tier", "assets", "about"} for fact in payload["facts"])
+    assert set(payload) == {"question", "passages"}
     assert "score" not in json.dumps(payload)
     # A passage's id, link and date stay with the host.
     for told in seen:
@@ -182,7 +185,7 @@ def test_facts_and_passages_reach_composition_as_two_lists() -> None:
         {"text": 'It says "torque them 1 time a year".', "cites": ["p1"]},
     ],
 )
-def test_a_number_written_into_a_document_segment_drops_that_segment(
+def test_an_unsupported_number_written_into_a_document_segment_drops_that_segment(
     segment: dict[str, Any],
 ) -> None:
     plan = manual("servicing", "Audimax", "panelboard")
@@ -193,7 +196,10 @@ def test_a_number_written_into_a_document_segment_drops_that_segment(
     assert turn["trace"]["composition_rejection"] == []
     [note] = turn["trace"]["dropped_segments"]
     assert note["segment"] == 2
-    assert "writes a digit" in note["reasons"]
+    assert note["reasons"] in (
+        ["numeric claim is not a cited source span"],
+        ["quotes text that is not in a passage it cites"],
+    )
 
 
 # --- provenance ---------------------------------------------------------------------------
@@ -375,7 +381,7 @@ def test_a_room_gets_its_buildings_page_and_nothing_further_up(tmp_path: Path) -
             *(IndexEntry(chunk=c, vector=papers.vector(f"{c.title}\n\n{c.text}")) for c in above),
         ],
     )
-    with_pages = Retriever(local, papers.Embedder())
+    with_pages = Retriever(local, papers.Embedder(), min_cosine=-1)
 
     def documents_for(persona: str, place: str) -> set[str]:
         turn = ask(persona, "?", page("lift", place), retriever=with_pages)
@@ -413,14 +419,13 @@ def test_a_source_that_was_offline_at_build_is_cited_unlinked_with_that_date() -
 # --- retrieval returning nothing ----------------------------------------------------------
 
 
-def test_retrieval_returning_nothing_buys_one_recovery_and_then_abstains() -> None:
+def test_retrieval_returning_nothing_abstains_immediately() -> None:
     plan = page("access", "30.10 room 107")
     turn = ask("visitor", "What does the page of 30.10 room 107 say?", plan, None)
 
     assert (turn["kind"], turn["cause"]) == ("abstention", "no-document")
     assert texts(turn) == ["I don't know of a document about that."]
-    assert [c["purpose"] for c in turn["llm_calls"]] == ["planning", "recovery"]
-    assert turn["recovery"] == "unrepaired"
+    assert [c["purpose"] for c in turn["llm_calls"]] == ["planning"]
     for version in turn["trace"]["plans"]:
         assert version["trigger"] == {
             "kind": "empty-retrieval",
@@ -429,15 +434,6 @@ def test_retrieval_returning_nothing_buys_one_recovery_and_then_abstains() -> No
         }
         assert version["steps"][-1]["outcome"] == "none"
     assert turn["trace"]["documents"] is None
-
-
-def test_a_second_plan_that_retrieves_something_is_a_repair() -> None:
-    plans = iter([page("access", "30.10 room 107"), page("access", "Audimax")])
-    turn = ask("visitor", "?", lambda _payload: next(plans))
-
-    assert turn["kind"] == "answer"
-    assert turn["recovery"] == "repaired"
-    assert [c["purpose"] for c in turn["llm_calls"]] == ["planning", "recovery", "composition"]
 
 
 def test_the_page_of_a_place_beyond_clearance_ends_like_the_page_of_no_place() -> None:
@@ -455,7 +451,7 @@ def test_the_page_of_a_place_beyond_clearance_ends_like_the_page_of_no_place() -
 def test_a_query_with_nothing_to_search_for_is_a_malformed_argument() -> None:
     turn = ask("visitor", "?", page("?!", "Audimax"), None)
 
-    [first, _] = turn["trace"]["plans"]
+    [first] = turn["trace"]["plans"]
     assert first["trigger"]["kind"] == "malformed-arguments"
     assert first["steps"][0]["tool"] == "retrieve_documents"
 
@@ -506,7 +502,7 @@ def test_its_manual_is_retrieved_by_the_one_asset_an_earlier_turn_found() -> Non
     turn = ask(
         "staff",
         "What does its manual say?",
-        papers.its_manual("ballast"),
+        papers.its_manual("ballast servicing"),
         retriever=Retriever(index, papers.Embedder()),
         state=held("staff", papers.LIGHT_IN_108),
     )
@@ -540,7 +536,7 @@ def test_a_visitor_gets_the_manual_of_their_own_asset_and_never_the_note_on_anot
     turn = ask(
         "visitor",
         "What does its manual say?",
-        papers.its_manual("ballast"),
+        papers.its_manual("ballast servicing"),
         inputs=inputs,
         state=held("visitor", LIGHT_NORD),
     )
@@ -559,7 +555,7 @@ def test_its_manual_for_an_asset_the_persona_cannot_see_refers_to_nothing() -> N
     turn = ask(
         "visitor",
         "What does its manual say?",
-        papers.its_manual("ballast"),
+        papers.its_manual("ballast servicing"),
         None,
         retriever=Retriever(index, papers.Embedder()),
         state=held("visitor", papers.LIGHT_IN_108),
@@ -606,21 +602,6 @@ def test_the_index_is_asked_for_both_rankings_under_the_whole_filter() -> None:
     assert query.filter.space_ids == frozenset()
 
 
-def test_the_semantic_ranker_is_off_unless_switched_on() -> None:
-    plan = page("access", "Audimax")
-    off, on = papers.Recording(papers.index()), papers.Recording(papers.index())
-
-    default = ask("visitor", "?", plan, retriever=Retriever(off, papers.Embedder()))
-    switched = ask(
-        "visitor", "?", plan, retriever=Retriever(on, papers.Embedder(), semantic_ranker=True)
-    )
-
-    assert [q.semantic_ranker for q in off.queries] == [False]
-    assert [q.semantic_ranker for q in on.queries] == [True]
-    assert default["trace"]["documents"]["semantic_ranker"] is False
-    assert switched["trace"]["documents"]["semantic_ranker"] is True
-
-
 def test_with_no_retrieval_bound_a_document_question_finds_nothing() -> None:
     llm = fixture.llm(lambda _p: page("access", "Audimax"), None, [])
     app = create_app(papers.store(), llm)
@@ -654,19 +635,21 @@ def _no_summary_text(turn: dict[str, Any], seen: list[str]) -> None:
         assert summary not in told
 
 
-def test_a_summary_ranks_its_document_and_its_text_shows_up_nowhere() -> None:
-    # Only the Q4 manual's summary speaks of fluorescent upkeep. Its passage does not.
+def test_passages_rank_once_and_summary_text_shows_up_nowhere() -> None:
     seen: list[str] = []
-    plan = manual("fluorescent upkeep", "50.34 level 0", "lights")
-    turn = ask("visitor", "Fluorescent upkeep on level 0?", plan, inputs=seen)
-
-    assert turn["kind"] == "answer"
-    assert retrieved(turn) == [Q4, B1]
-    assert turn["trace"]["documents"]["retrieved"][0]["via_summary"] is True
-    # Passages only: in the answer, the quotes, the cited passages, the steps and the trace.
-    assert turn["trace"]["plans"][0]["steps"][-1]["ids"] == [Q4, B1]
+    plan = manual("starter", "50.34 level 0", "lights")
+    turn = ask(
+        "visitor",
+        "Replace the starter on level 0?",
+        plan,
+        inputs=seen,
+        retriever=Retriever(papers.index()),
+    )
+    assert retrieved(turn) == [Q4]
+    assert turn["trace"]["documents"]["retrieved"][0]["via_summary"] is False
+    assert turn["trace"]["plans"][0]["steps"][-1]["ids"] == [Q4]
     cited = [p for segment in turn["segments"] for p in segment["passages"]]
-    assert [p["chunk_id"] for p in cited] == [Q4, B1]
+    assert [p["chunk_id"] for p in cited] == [Q4]
     assert cited[0]["text"] == papers.Q4_TEXT
     _no_summary_text(turn, seen)
 
@@ -676,7 +659,7 @@ def test_a_composer_quoting_a_summary_it_was_never_shown_gets_that_segment_dropp
     turn = ask(
         "visitor",
         "?",
-        manual("fluorescent upkeep", "Treppenhaus"),
+        manual("starter", "Treppenhaus"),
         saying(
             {"text": 'It says "Replace the starter together with the tube."', "cites": ["p1"]},
             {"text": 'It says "fluorescent upkeep for the stairwell luminaire".', "cites": ["p1"]},
@@ -689,7 +672,7 @@ def test_a_composer_quoting_a_summary_it_was_never_shown_gets_that_segment_dropp
     _no_summary_text(turn, seen)
 
 
-def test_a_document_found_only_by_its_summary_still_returns_its_passage() -> None:
+def test_a_summary_alone_cannot_resurrect_an_unmatched_passage() -> None:
     # Keywords only, so the Q4 passage, which shares no word with the query, is no hit itself.
     turn = ask(
         "visitor",
@@ -698,7 +681,8 @@ def test_a_document_found_only_by_its_summary_still_returns_its_passage() -> Non
         retriever=Retriever(papers.index()),
     )
 
-    assert retrieved(turn) == [Q4]
+    assert turn["cause"] == "no-document"
+    assert turn["recovery"] == "not-needed"
     assert turn["embedding_calls"] == []
     _no_summary_text(turn, [])
 
@@ -713,3 +697,140 @@ def test_no_summary_of_a_document_beyond_clearance_moves_anything(persona: str) 
     for word in ("switchgear", "manual:p1", "Panelboard"):
         assert word not in json.dumps({k: v for k, v in turn.items() if k != "trace"})
         assert word not in json.dumps(turn["trace"]["documents"]["retrieved"])
+
+
+def test_a_filtered_manual_keeps_the_condition_and_the_missing_data_in_the_answer() -> None:
+    plan = json.loads(manual("servicing", "Audimax", "lights"))
+    plan["steps"][-2]["filters"] = [{"attribute": "serial_number", "test": "recorded"}]
+    turn = ask("visitor", "Servicing lights with serial numbers?", json.dumps(plan))
+    assert turn["kind"] == "answer"
+    assert texts(turn)[1:3] == [
+        "Counted: serial number recorded.",
+        "2 generated assets with no serial number recorded.",
+    ]
+    assert turn["segments"][-1]["passages"]
+
+
+def test_a_document_composer_outage_cannot_return_only_the_introduction() -> None:
+    turn = ask("maintenance", "?", manual("servicing", "Audimax", "panelboard"), None, status=503)
+    assert turn["kind"] == "unavailable"
+    assert [c["purpose"] for c in turn["llm_calls"]] == ["planning"]
+    assert all(not seg["citations"] for seg in turn["segments"])
+
+
+def test_guide_selection_copies_full_scoped_source_values_or_abstains() -> None:
+    from spatial_service.grounding import ground, guide_fields, selected_draft
+    from spatial_service.retrieval import Passage
+
+    chunk = next(c for c in papers.passages() if c.document_id == "page:audimax")
+    heading = "10.81 Engesser Hs"
+    line = "Access: no passenger or freight elevator."
+    value = "Radio: Channel 2, frequency 37.1 MHz"
+    passage = Passage("p1", 1, chunk.model_copy(update={"text": "\n".join([heading, line, value])}))
+    fields = guide_fields([passage])
+    selection = selected_draft('{"fields":["p1.1","p1.2","p1.2"]}', fields)
+    segments, drops = ground(selection, [], passages=[passage])
+    assert not drops
+    assert [s.passages[0].quotes for s in segments] == [[heading, line], [heading, value]]
+    qualified = selected_draft(
+        json.dumps({"fields": [f"{heading}.p1.1", "p1.1", f"{heading}.p1.2"]}), fields
+    )
+    assert qualified == selection
+    with pytest.raises(ValueError):
+        selected_draft('{"fields":["10.81 Other Hall.p1.1"]}', fields)
+    assert not selected_draft('{"fields":[]}', fields).segments
+    with pytest.raises(ValueError):
+        selected_draft('{"fields":["p9.1"]}', fields)
+    with pytest.raises(ValueError):
+        selected_draft('{"fields":["p1.2"],"text":"37.2 MHz"}', fields)
+
+
+@pytest.mark.parametrize(
+    ("keys", "kind"),
+    [
+        (["p1.1"], "answer"),
+        ([], "abstention"),
+        (["p2.1"], "abstention"),
+    ],
+)
+def test_guide_question_uses_only_visible_fields_and_no_planning_call(
+    tmp_path: Path, keys: list[str], kind: str
+) -> None:
+    heading = "50.34 Audimax"
+    field = "Wireless microphone: frequency 36.70 MHz"
+    chunk = next(c for c in papers.passages() if c.document_id == "page:audimax")
+    chunk = chunk.model_copy(update={"text": f"{heading}\n{field}"})
+    index = LocalIndex(tmp_path)
+    index.create(papers.INDEX, papers.DIMENSIONS)
+    index.upload(papers.INDEX, [IndexEntry(chunk=chunk, vector=papers.vector(chunk.text))])
+    question = "Which frequency is listed on the guide for building 50.34 for the Audimax?"
+
+    def select(payload: dict[str, Any]) -> str:
+        assert payload == {"entries": {heading: {"p1.1": field}}, "question": question}
+        return json.dumps({"fields": keys})
+
+    turn = ask("visitor", question, None, select, retriever=Retriever(index, papers.Embedder()))
+    assert [call["purpose"] for call in turn["llm_calls"]] == ["composition"]
+    assert turn["kind"] == kind
+    if keys == ["p1.1"]:
+        assert turn["segments"][-1]["passages"][0]["quotes"] == [heading, field]
+
+
+def test_short_guide_questions_reuse_the_subject(tmp_path: Path) -> None:
+    heading = "50.34 Lovelace Hs"
+    field = "Wireless microphone: frequency 36.70 MHz"
+    chunk = next(c for c in papers.passages() if c.document_id == "page:audimax")
+    chunk = chunk.model_copy(
+        update={"title": heading, "text": f"{heading}\n{field}", "space_ids": ("osm:way/100",)}
+    )
+    index = LocalIndex(tmp_path)
+    index.create(papers.INDEX, papers.DIMENSIONS)
+    index.upload(papers.INDEX, [IndexEntry(chunk=chunk, vector=papers.vector(chunk.text))])
+    docs = Retriever(index, papers.Embedder())
+    queries = []
+
+    def select(payload: dict[str, Any]) -> str:
+        queries.append(payload["question"])
+        return '{"fields":["p1.1"]}'
+
+    first = ask("visitor", "Lovelace Hall mic frequency?", None, select, retriever=docs)
+    assert first["kind"] == "answer"
+    assert first["state"]["questions"] == ["Lovelace Hall mic frequency?"]
+    second = ask(
+        "visitor", "And the frequency there?", None, select, retriever=docs, state=first["state"]
+    )
+    assert second["kind"] == "answer"
+    assert queries == [
+        heading + "\nLovelace Hall mic frequency?",
+        heading + "\nAnd the frequency there?",
+    ]
+
+    # The last question no longer names a hall. Bind the actual cited page.
+    assert second["state"]["guide"] == heading
+
+    def decide(payload: dict[str, Any]) -> str:
+        assert payload["subject"] == heading
+        assert payload["available_topics"] == ["Wireless microphone"]
+        return '{"action":"guide"}'
+
+    third = ask(
+        "visitor",
+        "What do I tune the receiver to?",
+        decide,
+        select,
+        retriever=docs,
+        state=second["state"],
+    )
+    assert third["kind"] == "answer"
+    assert queries[-1] == heading + "\nWhat do I tune the receiver to?"
+    assert [c["purpose"] for c in third["llm_calls"]] == ["planning", "composition"]
+
+    # A client cannot inject a different title into the selector or writer.
+    forged = {**second["state"], "guide": "Hidden hall"}
+
+    def decline(payload: dict[str, Any]) -> str:
+        assert "Hidden hall" not in str(payload)
+        return '{"action":"unsupported"}'
+
+    rejected = ask("visitor", "Lunch today?", decline, retriever=docs, state=forged)
+    assert rejected["cause"] == "unsupported-question"
