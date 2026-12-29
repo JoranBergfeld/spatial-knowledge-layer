@@ -16,6 +16,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from spatial_bench.kit import Row, _index
+from spatial_core import model_env
 from spatial_ingest.models import OpenAIEmbeddings
 
 REVERSE = """Given only a response, write three short, distinct English questions it
@@ -380,13 +381,13 @@ def assess(
     try:
         model = env["SPATIAL_COMPOSITION_DEPLOYMENT"]
         embedder = OpenAIEmbeddings(
-            base_url=env["SPATIAL_EMBEDDING_BASE_URL"],
-            api_key=env["SPATIAL_EMBEDDING_API_KEY"],
-            model=env["SPATIAL_EMBEDDING_MODEL"],
+            base_url=env[model_env.EMBEDDING_BASE_URL_ENV],
+            api_key=env[model_env.EMBEDDING_API_KEY_ENV],
+            model=env[model_env.EMBEDDING_MODEL_ENV],
         )
         with httpx.Client(
-            base_url=env["SPATIAL_LLM_BASE_URL"],
-            headers={"Authorization": "Bearer " + env["SPATIAL_LLM_API_KEY"]},
+            base_url=env[model_env.LLM_BASE_URL_ENV],
+            headers={"Authorization": "Bearer " + env[model_env.LLM_API_KEY_ENV]},
             timeout=120,
             trust_env=False,
         ) as client:

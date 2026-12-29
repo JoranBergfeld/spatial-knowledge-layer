@@ -12,6 +12,11 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
 
+from spatial_core.model_env import (
+    EMBEDDING_API_KEY_ENV,
+    EMBEDDING_BASE_URL_ENV,
+    EMBEDDING_MODEL_ENV,
+)
 from spatial_core.records import Chunk
 from spatial_core.search import (
     GUIDE_LABEL,
@@ -28,10 +33,6 @@ from spatial_core.search import (
 from spatial_core.stores import SEARCH_SCHEMA
 from spatial_service.retrieval import Embedded, Embedder, RetrievalUnavailable
 
-# The same names build reads (spatial_ingest.models), for the same server.
-EMBEDDING_BASE_URL_ENV = "SPATIAL_EMBEDDING_BASE_URL"
-EMBEDDING_API_KEY_ENV = "SPATIAL_EMBEDDING_API_KEY"
-EMBEDDING_MODEL_ENV = "SPATIAL_EMBEDDING_MODEL"
 # How many neighbours the vector half hands to the fusion.
 _NEIGHBOURS = 50
 # How many keyword matches go to the fusion, at most.
@@ -174,6 +175,20 @@ class PostgresSearch:
             raise RetrievalUnavailable(f"search on {name} failed: {error!r}") from error
 
 
+def _embed(client: httpx.Client, deployment: str, path: str, body: dict[str, Any]) -> Embedded:
+    try:
+        response = client.post(path, json=body)
+        response.raise_for_status()
+        answer = response.json()
+        return Embedded(
+            vector=tuple(float(value) for value in answer["data"][0]["embedding"]),
+            deployment=deployment,
+            input_tokens=int(answer["usage"]["prompt_tokens"]),
+        )
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
+        raise RetrievalUnavailable(f"embedding on {deployment} failed: {error!r}") from error
+
+
 class AzureEmbedder:
     """Embeds a query with the deployment the snapshot's chunks were embedded with."""
 
@@ -195,19 +210,8 @@ class AzureEmbedder:
         )
 
     def embed(self, deployment: str, text: str) -> Embedded:
-        try:
-            response = self._client.post(
-                f"/openai/deployments/{deployment}/embeddings", json={"input": [text]}
-            )
-            response.raise_for_status()
-            answer = response.json()
-            return Embedded(
-                vector=tuple(float(value) for value in answer["data"][0]["embedding"]),
-                deployment=deployment,
-                input_tokens=int(answer["usage"]["prompt_tokens"]),
-            )
-        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
-            raise RetrievalUnavailable(f"embedding on {deployment} failed: {error!r}") from error
+        path = f"/openai/deployments/{deployment}/embeddings"
+        return _embed(self._client, deployment, path, {"input": [text]})
 
 
 class OpenAIEmbedder:
@@ -233,17 +237,9 @@ class OpenAIEmbedder:
         )
 
     def embed(self, deployment: str, text: str) -> Embedded:
-        try:
-            response = self._client.post("/embeddings", json={"model": deployment, "input": [text]})
-            response.raise_for_status()
-            answer = response.json()
-            return Embedded(
-                vector=tuple(float(value) for value in answer["data"][0]["embedding"]),
-                deployment=deployment,
-                input_tokens=int(answer["usage"]["prompt_tokens"]),
-            )
-        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
-            raise RetrievalUnavailable(f"embedding on {deployment} failed: {error!r}") from error
+        return _embed(
+            self._client, deployment, "/embeddings", {"model": deployment, "input": [text]}
+        )
 
 
 class RoutedEmbedder:

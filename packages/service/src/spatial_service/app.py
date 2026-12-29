@@ -54,6 +54,7 @@ from typing import Any
 from fastapi import FastAPI, Query
 from fastapi.responses import JSONResponse
 
+from spatial_core.model_env import LLM_API_KEY_ENV, LLM_BASE_URL_ENV
 from spatial_core.records import Persona
 from spatial_service import evaluation as eval_contract
 from spatial_service import health, listing, metrics, search, venue_facts
@@ -67,8 +68,6 @@ from spatial_service.turn import TurnService
 from spatial_service.turn_models import Turn, TurnKind, TurnRefused, TurnRequest
 from spatial_service.venue_facts import VenueFacts
 
-LLM_BASE_URL_ENV = "SPATIAL_LLM_BASE_URL"
-LLM_API_KEY_ENV = "SPATIAL_LLM_API_KEY"
 _ON = ("on", "true", "1", "yes")
 
 
@@ -176,22 +175,19 @@ def chat_llm(settings: Settings) -> Llm:
     )
 
 
-def documents_from_env(settings: Settings, env: Mapping[str, str] = os.environ) -> Documents:
+def documents_from_env(settings: Settings, env: Mapping[str, str] = os.environ) -> Retriever:
     """Document retrieval as the environment sets it up."""
     try:
         index = search.from_env(env, settings.database_url)
-    except ValueError as error:
-        raise ConfigError(str(error)) from error
-    if settings.keyword_only:
-        return Retriever(index)
-    try:
-        embedder = search.embedder_from_env(
-            env,
-            endpoint=settings.endpoint,
-            api_key=settings.api_key,
-            api_version=settings.api_version,
-            timeout_seconds=settings.timeout_seconds,
-        )
+        embedder = None
+        if not settings.keyword_only:
+            embedder = search.embedder_from_env(
+                env,
+                endpoint=settings.endpoint,
+                api_key=settings.api_key,
+                api_version=settings.api_version,
+                timeout_seconds=settings.timeout_seconds,
+            )
     except ValueError as error:
         raise ConfigError(str(error)) from error
     return Retriever(index, embedder, min_cosine=settings.min_cosine)

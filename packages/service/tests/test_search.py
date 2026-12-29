@@ -13,7 +13,7 @@ import fixture
 import papers
 from spatial_core.records import Persona
 from spatial_core.search import Filter, IndexRef
-from spatial_service.retrieval import Anchors, Embedded, Retriever, trace
+from spatial_service.retrieval import Anchors, Embedded, RetrievalUnavailable, Retriever, trace
 from spatial_service.search import (
     AzureEmbedder,
     OpenAIEmbedder,
@@ -50,6 +50,8 @@ def test_a_query_is_embedded_by_the_deployment_named() -> None:
 
     [request] = seen
     assert request.url.path == "/openai/deployments/text-embedding-3-small/embeddings"
+    assert request.url.params["api-version"] == "2024-10-21"
+    assert request.headers["api-key"] == "k"
     assert json.loads(request.content) == {"input": ["lamp"]}
     assert (embedded.vector, embedded.deployment, embedded.input_tokens) == (
         (0.5, 0.25),
@@ -74,7 +76,24 @@ def test_a_query_is_embedded_on_a_v1_server_by_model_name() -> None:
         "model": "google/embeddinggemma-2",
         "input": ["task: search result | query: lamp"],
     }
-    assert (embedded.vector, embedded.deployment) == ((0.6, 0.8), "google/embeddinggemma-2")
+    assert (embedded.vector, embedded.deployment, embedded.input_tokens) == (
+        (0.6, 0.8),
+        "google/embeddinggemma-2",
+        4,
+    )
+
+
+@pytest.mark.parametrize("status", [503, 200])
+def test_failed_or_unreadable_embeddings_are_unavailable(status: int) -> None:
+    transport = serving({"data": []}, [], status=status)
+    for embedder in (
+        AzureEmbedder(
+            endpoint="https://azure.example", api_key="k", api_version="v", transport=transport
+        ),
+        OpenAIEmbedder(base_url="https://example.org/v1", api_key="k", transport=transport),
+    ):
+        with pytest.raises(RetrievalUnavailable, match="embedding on model failed"):
+            embedder.embed("model", "lamp")
 
 
 def test_only_the_v1_model_goes_to_the_v1_server_so_an_older_snapshot_still_embeds_on_azure() -> (

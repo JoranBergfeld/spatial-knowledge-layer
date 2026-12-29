@@ -21,13 +21,15 @@ from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 import fixture
 import prose
+from spatial_bench import cli
 from spatial_bench.cli import STOPPED, main
 from spatial_bench.evalmetrics import EvalMetrics
-from spatial_bench.evalrun import Wiring
+from spatial_bench.evalrun import RunError, Wiring
 from spatial_bench.legacy import SummaryBaseline
 from spatial_bench.questions import QuestionSet
 from spatial_bench.run import Loaded
 from spatial_bench.stub import COMPOSER, PLANNER, scripted_llm
+from spatial_service import app
 from spatial_service.app import create_app
 from spatial_service.evaluation import EvalSnapshot
 from spatial_service.retrieval import Embedded, Retriever
@@ -65,6 +67,41 @@ class Says:
     def entailment(self, premise: str, hypothesis: str) -> float:
         self.pairs.append((premise, hypothesis))
         return self.score
+
+
+def test_summary_comparison_reuses_the_configured_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in {
+        "SPATIAL_SERVICE_DATABASE_URL": "postgresql://example.invalid/test",
+        "SPATIAL_PLANNING_DEPLOYMENT": PLANNER,
+        "SPATIAL_COMPOSITION_DEPLOYMENT": COMPOSER,
+        "SPATIAL_LLM_BASE_URL": "https://chat.example/v1",
+        "SPATIAL_LLM_API_KEY": "k",
+        "SPATIAL_NLI_MODEL_DIR": "unused",
+        "SPATIAL_MIN_COSINE": "0.45",
+        "SPATIAL_KEYWORD_ONLY": "on",
+        "SPATIAL_EMBEDDING_BASE_URL": "https://embed.example/v1",
+        "SPATIAL_EMBEDDING_API_KEY": "k",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("SPATIAL_EMBEDDING_MODEL", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.setattr(app, "chat_llm", lambda settings: scripted_llm([], []))
+    monkeypatch.setattr(cli, "OnnxNli", lambda path: Says())
+
+    keywords = cli.wiring_from_env(compare_summaries=True)
+    assert isinstance(keywords.documents, Retriever)
+    assert keywords.documents.embedder is None and not keywords.embeds
+    assert isinstance(keywords.reranked, SummaryBaseline)
+    assert keywords.reranked.index is keywords.documents.index
+
+    monkeypatch.setenv("SPATIAL_KEYWORD_ONLY", "off")
+    with pytest.raises(RunError, match="SPATIAL_EMBEDDING_MODEL"):
+        cli.wiring_from_env(compare_summaries=False)
+    monkeypatch.setenv("SPATIAL_EMBEDDING_MODEL", "embed")
+    hybrid = cli.wiring_from_env(compare_summaries=False)
+    assert isinstance(hybrid.documents, Retriever)
+    assert hybrid.documents.embedder is not None and hybrid.embeds
+    assert hybrid.documents.min_cosine == 0.45 and hybrid.reranked is None
 
 
 @dataclass

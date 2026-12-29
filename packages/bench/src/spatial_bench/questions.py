@@ -183,15 +183,14 @@ def from_bundle(bundle: Path, out: Path, per_template: int = 6) -> QuestionSet:
     return generate("bundle", "--bundle", str(bundle), "--per-template", str(per_template), out=out)
 
 
-# The hand-written questions. A person writes these, about fifty of them, and an
-# evaluation run reports them apart from the template ones. There are none yet.
+# Evaluation reports these separately from the generated template questions.
 HAND_WRITTEN_FORMAT = "spatial-hand-written@1"
 HAND_WRITTEN = "hand-written"
 HAND_WRITTEN_FILE = Path("questions") / "hand-written.json"
 
 
 class HandWritten(_Model):
-    """One hand-written question. Gold is written by hand too, in the template questions' terms."""
+    """A question with an explicit expected answer in the template questions' terms."""
 
     id: str
     persona: Persona

@@ -228,40 +228,24 @@ def _fresh(args: argparse.Namespace) -> int:
 
 def wiring_from_env(compare_summaries: bool) -> Wiring:
     """The real models, index and NLI model, as the environment names them."""
-    from spatial_service import search
-    from spatial_service.app import ConfigError, Settings, chat_llm
-    from spatial_service.retrieval import Retriever
+    from spatial_bench.legacy import SummaryBaseline
+    from spatial_service.app import ConfigError, Settings, chat_llm, documents_from_env
     from spatial_service.store import PostgresStore
 
     try:
         settings = Settings.from_env()
-        index = search.from_env(os.environ, settings.database_url)
-        embedder = (
-            None
-            if settings.keyword_only
-            else search.embedder_from_env(
-                os.environ,
-                endpoint=settings.endpoint,
-                api_key=settings.api_key,
-                api_version=settings.api_version,
-                timeout_seconds=settings.timeout_seconds,
-            )
-        )
+        documents = documents_from_env(settings)
     except (ConfigError, ValueError) as error:
         raise RunError(str(error)) from error
     if not os.environ.get(MODEL_DIR_ENV):
         raise RunError(f"set {MODEL_DIR_ENV} to the directory with the site's NLI model")
-    from spatial_bench.legacy import SummaryBaseline
-
-    documents = Retriever(index, embedder, min_cosine=settings.min_cosine)
-    reranked = SummaryBaseline(index) if compare_summaries else None
     return Wiring(
         store=PostgresStore(settings.database_url),
         llm=chat_llm(settings),
         nli=OnnxNli(Path(os.environ[MODEL_DIR_ENV])),
         documents=documents,
-        reranked=reranked,
-        embeds=embedder is not None,
+        reranked=SummaryBaseline(documents.index) if compare_summaries else None,
+        embeds=documents.embedder is not None,
         metrics=evalmetrics.from_env(),
         targeted_recovery_only=settings.targeted_recovery_only,
     )

@@ -23,19 +23,19 @@ from typing import Any, Protocol
 
 import httpx
 
+from spatial_core.model_env import (
+    EMBEDDING_API_KEY_ENV,
+    EMBEDDING_BASE_URL_ENV,
+    EMBEDDING_MODEL_ENV,
+    LLM_API_KEY_ENV,
+    LLM_BASE_URL_ENV,
+)
+
 ENDPOINT_ENV = "AZURE_OPENAI_ENDPOINT"
 API_KEY_ENV = "AZURE_OPENAI_API_KEY"
 API_VERSION_ENV = "AZURE_OPENAI_API_VERSION"
 TRANSLATION_DEPLOYMENT_ENV = "SPATIAL_COMPOSITION_DEPLOYMENT"
 EMBEDDING_DEPLOYMENT_ENV = "SPATIAL_EMBEDDING_DEPLOYMENT"
-# An OpenAI-compatible chat server for translation and summaries, in place of Azure.
-# The same names the service plans and composes on.
-LLM_BASE_URL_ENV = "SPATIAL_LLM_BASE_URL"
-LLM_API_KEY_ENV = "SPATIAL_LLM_API_KEY"
-# An OpenAI-compatible embedding server, in place of the Azure deployment above.
-EMBEDDING_BASE_URL_ENV = "SPATIAL_EMBEDDING_BASE_URL"
-EMBEDDING_API_KEY_ENV = "SPATIAL_EMBEDDING_API_KEY"
-EMBEDDING_MODEL_ENV = "SPATIAL_EMBEDDING_MODEL"
 # Optional. A Matryoshka cut the server makes (512 of embeddinggemma's 768). Unset is native.
 EMBEDDING_DIMENSIONS_ENV = "SPATIAL_EMBEDDING_DIMENSIONS"
 DEFAULT_API_VERSION = "2024-10-21"
